@@ -1,0 +1,22 @@
+##สร้าง DATABASE
+CREATE DATABASE IF NOT EXISTS yth_queue_media CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE yth_queue_media;
+CREATE TABLE IF NOT EXISTS queue_media_items (
+  id VARCHAR(36) NOT NULL PRIMARY KEY,
+  kind VARCHAR(12) NOT NULL,
+  category VARCHAR(150) NOT NULL DEFAULT 'ประชาสัมพันธ์',
+  eyebrow VARCHAR(150) NOT NULL DEFAULT 'HEALTH EDUCATION',
+  title1 VARCHAR(255) NOT NULL,
+  title2 VARCHAR(255) NOT NULL DEFAULT '',
+  detail TEXT NOT NULL,
+  notes_json TEXT NOT NULL,
+  file_name VARCHAR(100) NULL,
+  original_name VARCHAR(255) NULL,
+  duration_ms INT NOT NULL DEFAULT 12000,
+  sort_order INT NOT NULL DEFAULT 0,
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  fit VARCHAR(10) NOT NULL DEFAULT 'contain',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_queue_media_enabled_sort (enabled, sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

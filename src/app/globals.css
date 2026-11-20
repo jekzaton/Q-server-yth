@@ -1,0 +1,260 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --navy: #092a4d;
+  --blue: #0a538d;
+  --teal: #0da6a1;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  color: #12314d;
+  font-family: "Noto Sans Thai", "Sarabun", Tahoma, Arial, sans-serif;
+  background: #eaf2f7;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+select {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+button:focus-visible,
+select:focus-visible {
+  outline: 3px solid #49c8f5;
+  outline-offset: 4px;
+}
+
+.screen-shell {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  background: linear-gradient(100deg, #072e55 0%, #084a7e 50%, #08628b 100%);
+  box-shadow: 0 6px 22px rgba(2, 36, 63, 0.16);
+}
+
+.news-ticker {
+  background: linear-gradient(96deg, #063b65 0%, #0b5482 55%, #08677b 100%);
+}
+
+.glass {
+  background: rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(18px);
+}
+
+.hero-bg {
+  background:
+    radial-gradient(
+      ellipse at 78% 54%,
+      rgba(31, 165, 196, 0.36) 0%,
+      transparent 44%
+    ),
+    radial-gradient(
+      ellipse at 14% 95%,
+      rgba(29, 171, 141, 0.2) 0%,
+      transparent 43%
+    ),
+    linear-gradient(130deg, #082943 0%, #104c65 56%, #0b394e 100%);
+}
+
+.hero-grid {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.052) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.052) 1px, transparent 1px);
+  background-size: 42px 42px;
+  mask-image: linear-gradient(90deg, transparent 12%, #000 100%);
+}
+
+.hero-halo {
+  border: 1px solid rgba(148, 231, 227, 0.22);
+  box-shadow:
+    0 0 0 36px rgba(88, 204, 216, 0.035),
+    0 0 0 72px rgba(88, 204, 216, 0.025);
+}
+
+.signal-pulse::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border: 1px solid rgba(34, 197, 94, 0.7);
+  border-radius: 50%;
+  animation: signal 2.5s infinite;
+}
+
+@keyframes signal {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.fade-up {
+  animation: fadeUp 0.5s ease-out both;
+}
+
+.queue-number {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.045em;
+}
+
+@media (min-width: 1280px) and (min-height: 800px) {
+  .screen-shell {
+    height: 100dvh;
+    overflow: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@layer components {
+  .media-control {
+    @apply inline-flex h-9 w-9 items-center justify-center
+      rounded-xl border border-white/10 bg-white/10
+      text-white transition-all duration-200
+      hover:border-teal-300/30 hover:bg-teal-400/20
+      hover:text-teal-200
+      active:scale-95
+      focus-visible:outline-2
+      focus-visible:outline-offset-2
+      focus-visible:outline-teal-300;
+  }
+}
+
+@keyframes mediaFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.media-fade {
+  animation: mediaFadeIn 550ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .media-fade {
+    animation: none;
+  }
+}
+
+/* ==============================
+   HOSPITAL NEWS TICKER
+================================ */
+
+@keyframes queueTickerScroll {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.ticker-track {
+  animation: queueTickerScroll 32s linear infinite;
+  will-change: transform;
+}
+
+.ticker-mask {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 5%,
+    black 95%,
+    transparent
+  );
+}
+
+@media (hover: hover) {
+  .ticker-track:hover {
+    animation-play-state: paused;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticker-track {
+    animation: none;
+  }
+}
+
+@layer components {
+  .navbar-action {
+    @apply inline-flex h-11 w-11 shrink-0
+      items-center justify-center rounded-xl
+      border transition-all duration-200
+      hover:-translate-y-0.5 hover:bg-white/20
+      active:scale-95
+      focus-visible:outline-2
+      focus-visible:outline-offset-2
+      focus-visible:outline-teal-300;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .navbar-action {
+    transition: none;
+  }
+
+  .navbar-action:hover {
+    transform: none;
+  }
+}
+
+@layer components {
+  .media-admin-icon {
+    @apply inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:border-sky-200 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .media-admin-label {
+    @apply block text-sm font-bold text-slate-700;
+  }
+  .media-admin-input {
+    @apply mt-2 block w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 outline-none transition focus:border-sky-500 focus:ring-4 focus:ring-sky-100;
+  }
+}
+@layer components {
+  .yth-player-button {
+    @apply inline-flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white transition hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-teal-200;
+  }
+}
