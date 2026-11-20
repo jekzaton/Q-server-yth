@@ -22,9 +22,24 @@ import {
   X,
   AlertCircle,
   Image as ImageIcon,
+  Monitor,
+  Search,
+  Globe2,
+  ListFilter,
+  RotateCcw,
 } from "lucide-react";
 import type { MediaKind, MediaSlide } from "@/lib/media/model";
 import VoiceTester from "@/components/admin/VoiceTester";
+
+type PointOption = { id: string; name: string };
+function getTargets(item: MediaSlide): string[] {
+  return Array.isArray(item.servicePointIds)
+    ? item.servicePointIds.map(String)
+    : [];
+}
+
+type DisplayScope = "all" | "selected";
+type StatusFilter = "all" | "enabled" | "disabled";
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
@@ -54,6 +69,8 @@ type Editor = {
   sortOrder: number;
   enabled: boolean;
   fit: "cover" | "contain";
+  displayScope: DisplayScope;
+  servicePointIds: string[]; // [] = แสดงทุกจุดบริการ (เฉพาะเมื่อ scope = all)
 };
 const fresh = (order = 0): Editor => ({
   kind: "image",
@@ -67,6 +84,8 @@ const fresh = (order = 0): Editor => ({
   sortOrder: order,
   enabled: true,
   fit: "contain",
+  displayScope: "all",
+  servicePointIds: [],
 });
 const fromItem = (x: MediaSlide): Editor => ({
   id: x.id,
@@ -81,6 +100,8 @@ const fromItem = (x: MediaSlide): Editor => ({
   sortOrder: x.sortOrder,
   enabled: x.enabled,
   fit: x.fit,
+  displayScope: getTargets(x).length > 0 ? "selected" : "all",
+  servicePointIds: getTargets(x),
 });
 function payload(x: Editor) {
   return {
@@ -99,6 +120,7 @@ function payload(x: Editor) {
     sortOrder: x.sortOrder,
     enabled: x.enabled,
     fit: x.fit,
+    servicePointIds: x.displayScope === "all" ? [] : x.servicePointIds,
   };
 }
 class ApiError extends Error {
@@ -136,6 +158,23 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return body as T;
 }
+
+function notifyMediaChanged() {
+  // Notify the player in this tab and other same-origin tabs immediately.
+  // Displays on other computers will update on their next API poll.
+  window.dispatchEvent(new Event("yth-media-updated"));
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel("yth-media-updated");
+      channel.postMessage({ type: "media-changed" });
+      channel.close();
+    }
+  } catch (error) {
+    // A notification failure must not turn a successful database save into an error.
+    console.warn("[MEDIA ADMIN] notification unavailable", error);
+  }
+}
+
 export default function MediaAdmin() {
   const [items, setItems] = useState<MediaSlide[]>([]);
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
@@ -148,6 +187,25 @@ export default function MediaAdmin() {
   const [error, setError] = useState("");
   const [filter, setFilter] = useState<"all" | MediaKind>("all");
   const [mediaRevision, setMediaRevision] = useState(0);
+  const [localPreview, setLocalPreview] = useState<string | null>(null);
+  const [servicePoints, setServicePoints] = useState<PointOption[]>([]);
+  const [servicePointError, setServicePointError] = useState("");
+  const [pointSearch, setPointSearch] = useState("");
+  const [mediaSearch, setMediaSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [targetFilter, setTargetFilter] = useState("all");
+  const [servicePointsLoading, setServicePointsLoading] = useState(true);
+
+  useEffect(() => {
+    const selected = editor?.id ? replaceFile : file;
+    if (!selected || editor?.kind === "info") {
+      setLocalPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(selected);
+    setLocalPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file, replaceFile, editor?.id, editor?.kind]);
 
   // ตรวจสถานะจาก HTTP 401 โดยตรง ไม่ตรวจข้อความ Error ภาษาไทย
   const reload = useCallback(async (): Promise<boolean> => {
@@ -178,6 +236,42 @@ export default function MediaAdmin() {
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  // ใช้ API จุดบริการเดิมของ Dashboard ไม่ต้องสร้าง API รายชื่อใหม่
+  useEffect(() => {
+    const controller = new AbortController();
+    setServicePointsLoading(true);
+    void fetch("/api/queue/service-points", {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("โหลดรายชื่อจุดบริการไม่สำเร็จ");
+        return (await response.json()) as { points?: PointOption[] };
+      })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setServicePoints(
+          Array.isArray(result.points)
+            ? result.points.map((point) => ({
+                id: String(point.id),
+                name: String(point.name),
+              }))
+            : [],
+        );
+        setServicePointError("");
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setServicePointError(
+          err instanceof Error ? err.message : "โหลดจุดบริการไม่สำเร็จ",
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setServicePointsLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
 
   async function login(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -235,6 +329,7 @@ export default function MediaAdmin() {
     );
     setFile(null);
     setReplaceFile(null);
+    setPointSearch("");
     setError("");
     setNotice("");
   }
@@ -242,6 +337,7 @@ export default function MediaAdmin() {
     setEditor(fromItem(item));
     setFile(null);
     setReplaceFile(null);
+    setPointSearch("");
     setError("");
     setNotice("");
   }
@@ -251,6 +347,21 @@ export default function MediaAdmin() {
     if (!editor.id && editor.kind !== "info" && !file) {
       setError("กรุณาเลือกไฟล์รูปภาพหรือวิดีโอ");
       return;
+    }
+    if (editor.displayScope === "selected") {
+      if (servicePointsLoading || servicePointError) {
+        setError("ยังโหลดข้อมูลจุดบริการไม่สำเร็จ กรุณาตรวจสอบแล้วลองใหม่");
+        return;
+      }
+      if (editor.servicePointIds.length === 0) {
+        setError("กรุณาเลือกอย่างน้อย 1 จุดบริการ หรือเปลี่ยนเป็นแสดงทุกจุด");
+        return;
+      }
+      const validIds = new Set(servicePoints.map((point) => point.id));
+      if (editor.servicePointIds.some((id) => !validIds.has(id))) {
+        setError("มีรหัสจุดบริการที่ไม่อยู่ในรายการ กรุณาตรวจสอบใหม่");
+        return;
+      }
     }
     const selectedUpload = editor.id ? replaceFile : file;
     if (selectedUpload) {
@@ -304,6 +415,9 @@ export default function MediaAdmin() {
         if (file) fd.set("file", file);
         await request("/api/admin/media", { method: "POST", body: fd });
       }
+      // The server confirmed the create/update (including file replacement).
+      notifyMediaChanged();
+
       // Fetch a fresh list before claiming the replacement is visible.
       const refreshed = await reload();
       if (!refreshed) {
@@ -350,6 +464,7 @@ export default function MediaAdmin() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload({ ...fromItem(item), ...changes })),
       });
+      notifyMediaChanged();
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "แก้ไขไม่สำเร็จ");
@@ -384,6 +499,7 @@ export default function MediaAdmin() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload({ ...a, sortOrder: b.sortOrder })),
       });
+      notifyMediaChanged();
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "เปลี่ยนลำดับไม่สำเร็จ");
@@ -403,6 +519,7 @@ export default function MediaAdmin() {
     setError("");
     try {
       await request(`/api/admin/media/${item.id}`, { method: "DELETE" });
+      notifyMediaChanged();
       setNotice("ลบสื่อเรียบร้อยแล้ว");
       await reload();
     } catch (err) {
@@ -411,7 +528,34 @@ export default function MediaAdmin() {
       setWorking(false);
     }
   }
-  const visible = items.filter((x) => filter === "all" || x.type === filter);
+  const visible = items.filter((item) => {
+    if (filter !== "all" && item.type !== filter) return false;
+    if (statusFilter === "enabled" && !item.enabled) return false;
+    if (statusFilter === "disabled" && item.enabled) return false;
+    const ids = getTargets(item);
+    if (targetFilter === "global" && ids.length > 0) return false;
+    if (
+      targetFilter !== "all" &&
+      targetFilter !== "global" &&
+      ids.length > 0 &&
+      !ids.includes(targetFilter)
+    )
+      return false;
+    const query = mediaSearch.trim().toLocaleLowerCase();
+    return (
+      !query ||
+      [
+        item.title.join(" "),
+        item.category,
+        item.detail,
+        item.eyebrow,
+        item.originalName ?? "",
+      ]
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(query)
+    );
+  });
   const enabledCount = items.filter((x) => x.enabled).length;
 
   if (authenticated === null)
@@ -555,6 +699,50 @@ export default function MediaAdmin() {
             {notice}
           </div>
         )}
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+          <div className="mb-4 flex items-center gap-2 text-sm font-extrabold text-slate-700">
+            <ListFilter size={18} className="text-sky-700" /> ค้นหาและกรองสื่อ
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="relative sm:col-span-1">
+              <Search
+                size={18}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                value={mediaSearch}
+                onChange={(e) => setMediaSearch(e.target.value)}
+                placeholder="ค้นหาชื่อสื่อหรือหมวดหมู่"
+                aria-label="ค้นหาสื่อ"
+                className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100"
+              />
+            </label>
+            <select
+              aria-label="กรองสถานะ"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-sky-500"
+            >
+              <option value="all">ทุกสถานะ</option>
+              <option value="enabled">กำลังเผยแพร่</option>
+              <option value="disabled">ปิดการแสดง</option>
+            </select>
+            <select
+              aria-label="กรองจุดบริการ"
+              value={targetFilter}
+              onChange={(e) => setTargetFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-sky-500"
+            >
+              <option value="all">ทุกจุดบริการ (ไม่กรอง)</option>
+              <option value="global">สื่อที่แสดงทุกจอเท่านั้น</option>
+              {servicePoints.map((point) => (
+                <option key={point.id} value={point.id}>
+                  {point.name} (ID {point.id})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2">
             {(
@@ -581,11 +769,42 @@ export default function MediaAdmin() {
             <Plus size={20} /> เพิ่มสื่อใหม่
           </button>
         </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+          <span>
+            พบ {visible.length.toLocaleString("th-TH")} จาก{" "}
+            {items.length.toLocaleString("th-TH")} รายการ
+          </span>
+          {(mediaSearch ||
+            filter !== "all" ||
+            statusFilter !== "all" ||
+            targetFilter !== "all") && (
+            <button
+              type="button"
+              onClick={() => {
+                setMediaSearch("");
+                setFilter("all");
+                setStatusFilter("all");
+                setTargetFilter("all");
+              }}
+              className="inline-flex items-center gap-1 font-bold text-sky-700 hover:underline"
+            >
+              <RotateCcw size={13} /> ล้างตัวกรอง
+            </button>
+          )}
+        </div>
         {visible.length === 0 ? (
           <div className="rounded-3xl border border-dashed border-slate-300 bg-white py-20 text-center text-slate-500">
             <CloudUpload size={48} className="mx-auto mb-3 text-slate-300" />
-            <p className="font-bold">ยังไม่มีรายการสื่อ</p>
-            <p className="mt-1 text-sm">กดเพิ่มสื่อใหม่เพื่อเริ่มใช้งาน</p>
+            <p className="font-bold">
+              {items.length
+                ? "ไม่พบสื่อที่ตรงกับตัวกรอง"
+                : "ยังไม่มีรายการสื่อ"}
+            </p>
+            <p className="mt-1 text-sm">
+              {items.length
+                ? "ลองเปลี่ยนตัวกรองหรือคำค้นหา"
+                : "กดเพิ่มสื่อใหม่เพื่อเริ่มใช้งาน"}
+            </p>
           </div>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -637,6 +856,24 @@ export default function MediaAdmin() {
                     </span>
                   </div>
                   <div className="space-y-3 p-4">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-sky-700">
+                      {getTargets(item).length === 0 ? (
+                        <>
+                          <Globe2 size={15} /> แสดงทุกจุดบริการ
+                        </>
+                      ) : (
+                        <>
+                          <Monitor size={15} /> เฉพาะ{" "}
+                          {getTargets(item)
+                            .map(
+                              (id) =>
+                                servicePoints.find((point) => point.id === id)
+                                  ?.name ?? `ID ${id}`,
+                            )
+                            .join(", ")}
+                        </>
+                      )}
+                    </div>
                     <div>
                       <p className="text-xs font-bold text-teal-600">
                         {item.category}
@@ -721,7 +958,7 @@ export default function MediaAdmin() {
             role="dialog"
             aria-modal="true"
             aria-label={editor.id ? "แก้ไขสื่อ" : "เพิ่มสื่อใหม่"}
-            className="flex max-h-[94vh] w-full max-w-2xl flex-col overflow-hidden rounded-[26px] bg-white shadow-2xl"
+            className="flex max-h-[94vh] w-full max-w-3xl flex-col overflow-hidden rounded-[26px] bg-white shadow-2xl"
           >
             <div className="flex items-center justify-between bg-gradient-to-r from-[#065785] to-[#0b8f86] px-5 py-4 text-white sm:px-7">
               <div>
@@ -832,6 +1069,169 @@ export default function MediaAdmin() {
                     }
                   />
                 </label>
+                {/* กำหนดพื้นที่แสดงสื่อ — ใช้กับรูปภาพ วิดีโอ และข้อความ */}
+                <div className="sm:col-span-2 rounded-2xl border border-sky-100 bg-sky-50/70 p-4 sm:p-5">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-slate-800">
+                    <Monitor size={19} className="text-sky-700" />
+                    จุดบริการที่ต้องการแสดงสื่อนี้
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">
+                    เลือกแสดงทุกจอ หรือเลือกเฉพาะจุดบริการที่ต้องการ
+                    (เลือกได้หลายจุด)
+                  </p>
+                  <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                    <label
+                      className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3.5 text-sm font-bold transition ${editor.displayScope === "all" ? "border-sky-500 bg-white text-sky-800 ring-2 ring-sky-100" : "border-slate-200 bg-white/60 text-slate-600 hover:bg-white"}`}
+                    >
+                      <input
+                        type="radio"
+                        name="mediaDisplayScope"
+                        checked={editor.displayScope === "all"}
+                        onChange={() =>
+                          setEditor({
+                            ...editor,
+                            displayScope: "all",
+                            servicePointIds: [],
+                          })
+                        }
+                        className="h-4 w-4 accent-sky-700"
+                      />
+                      <Globe2 size={19} /> แสดงทุกจุดบริการ
+                    </label>
+                    <label
+                      className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3.5 text-sm font-bold transition ${editor.displayScope === "selected" ? "border-sky-500 bg-white text-sky-800 ring-2 ring-sky-100" : "border-slate-200 bg-white/60 text-slate-600 hover:bg-white"}`}
+                    >
+                      <input
+                        type="radio"
+                        name="mediaDisplayScope"
+                        checked={editor.displayScope === "selected"}
+                        onChange={() =>
+                          setEditor({ ...editor, displayScope: "selected" })
+                        }
+                        className="h-4 w-4 accent-sky-700"
+                      />
+                      <Monitor size={19} /> เลือกเฉพาะจุดบริการ
+                    </label>
+                  </div>
+                  {editor.displayScope === "selected" && (
+                    <div className="mt-3 rounded-xl border border-sky-100 bg-white p-3 sm:p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-sky-800">
+                          เลือกแล้ว {editor.servicePointIds.length} จุดบริการ
+                        </span>
+                        <div className="flex gap-3">
+                          <button
+                            type="button"
+                            disabled={servicePoints.length === 0}
+                            onClick={() =>
+                              setEditor({
+                                ...editor,
+                                servicePointIds: servicePoints.map((p) => p.id),
+                              })
+                            }
+                            className="text-xs font-bold text-sky-700 hover:underline disabled:opacity-40"
+                          >
+                            เลือกทั้งหมด
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditor({ ...editor, servicePointIds: [] })
+                            }
+                            className="text-xs font-bold text-slate-500 hover:underline"
+                          >
+                            ล้างที่เลือก
+                          </button>
+                        </div>
+                      </div>
+                      <div className="relative mt-3">
+                        <Search
+                          size={16}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                        />
+                        <input
+                          value={pointSearch}
+                          onChange={(event) =>
+                            setPointSearch(event.target.value)
+                          }
+                          placeholder="ค้นหาชื่อหรือรหัสจุดบริการ"
+                          aria-label="ค้นหาจุดบริการ"
+                          className="w-full rounded-lg border border-slate-200 py-2.5 pl-9 pr-3 text-sm outline-none focus:border-sky-500"
+                        />
+                      </div>
+                      {servicePointsLoading ? (
+                        <p className="mt-3 text-sm text-slate-500">
+                          กำลังโหลดรายชื่อจุดบริการ...
+                        </p>
+                      ) : servicePoints.length === 0 ? (
+                        <p className="mt-3 text-sm text-amber-700">
+                          ไม่มีรายชื่อจุดบริการ กรุณาตรวจสอบ API
+                          /api/queue/service-points
+                        </p>
+                      ) : (
+                        <div className="mt-3 grid max-h-56 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
+                          {servicePoints
+                            .filter((point) =>
+                              `${point.id} ${point.name}`
+                                .toLocaleLowerCase()
+                                .includes(
+                                  pointSearch.trim().toLocaleLowerCase(),
+                                ),
+                            )
+                            .map((point) => (
+                              <label
+                                key={point.id}
+                                className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-medium transition ${editor.servicePointIds.includes(point.id) ? "border-sky-200 bg-sky-50 text-sky-900" : "border-transparent text-slate-700 hover:bg-slate-50"}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={editor.servicePointIds.includes(
+                                    point.id,
+                                  )}
+                                  onChange={(event) => {
+                                    const next = event.target.checked
+                                      ? [
+                                          ...new Set([
+                                            ...editor.servicePointIds,
+                                            point.id,
+                                          ]),
+                                        ]
+                                      : editor.servicePointIds.filter(
+                                          (id) => id !== point.id,
+                                        );
+                                    setEditor({
+                                      ...editor,
+                                      servicePointIds: next,
+                                    });
+                                    setError("");
+                                  }}
+                                  className="h-4 w-4 accent-sky-700"
+                                />
+                                <span className="min-w-0 break-words">
+                                  {point.name}{" "}
+                                  <span className="text-slate-400">
+                                    #{point.id}
+                                  </span>
+                                </span>
+                              </label>
+                            ))}
+                        </div>
+                      )}
+                      {editor.servicePointIds.length === 0 && (
+                        <p className="mt-3 text-xs font-semibold text-amber-700">
+                          กรุณาเลือกอย่างน้อย 1 จุด ก่อนบันทึก (ถ้าต้องการทุกจอ
+                          ให้เลือก “แสดงทุกจุดบริการ”)
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {servicePointError && (
+                    <p className="mt-2 text-xs text-amber-700">
+                      โหลดจุดบริการไม่สำเร็จ: {servicePointError}
+                    </p>
+                  )}
+                </div>
+
                 {editor.kind !== "info" && (
                   <label className="media-admin-label sm:col-span-2">
                     {editor.id
@@ -880,6 +1280,24 @@ export default function MediaAdmin() {
                             ? "JPG, PNG, WebP ไม่เกิน 15 MB"
                             : "MP4, WebM ไม่เกิน 1 GB"}
                         </p>
+                        {localPreview && (
+                          <div className="mt-3 aspect-video max-h-52 w-full overflow-hidden rounded-xl bg-slate-900">
+                            {editor.kind === "image" ? (
+                              <img
+                                src={localPreview}
+                                alt="ตัวอย่างรูปภาพก่อนบันทึก"
+                                className="h-full w-full object-contain"
+                              />
+                            ) : (
+                              <video
+                                src={localPreview}
+                                controls
+                                preload="metadata"
+                                className="h-full w-full object-contain"
+                              />
+                            )}
+                          </div>
+                        )}
                         {(editor.id ? replaceFile : file) && (
                           <p className="mt-1 break-all text-xs font-semibold text-teal-700">
                             ไฟล์ที่เลือก:{" "}
@@ -984,7 +1402,11 @@ export default function MediaAdmin() {
                 </button>
                 <button
                   type="submit"
-                  disabled={working}
+                  disabled={
+                    working ||
+                    (editor.displayScope === "selected" &&
+                      editor.servicePointIds.length === 0)
+                  }
                   className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-sky-700 to-teal-600 px-6 py-2.5 font-bold text-white hover:brightness-110 disabled:opacity-60"
                 >
                   {working ? (

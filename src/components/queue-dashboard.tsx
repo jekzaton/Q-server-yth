@@ -271,7 +271,7 @@ export function QueueDashboard() {
               xl:[&>section]:min-h-0
             "
           >
-            <WelcomeMedia />
+            <WelcomeMedia servicePointId={servicePointId} />
           </div>
         </section>
 
