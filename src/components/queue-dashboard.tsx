@@ -118,19 +118,31 @@ export function QueueDashboard() {
 
   function changePoint(id: string) {
     if (!/^\d{1,10}$/.test(id)) return;
+
     if (id === servicePointId) {
       setSettingsOpen(false);
       return;
     }
+
     ++pollRequestRef.current;
+
+    // เปลี่ยนจุดบริการ
     setServicePointId(id);
+
+    // ล้างข้อมูลคิวเดิมระหว่างรอคิวใหม่
     setQueue(null);
     setError(null);
     setLastSuccess(null);
+
     setSettingsOpen(false);
+
+    // เปลี่ยน URL และจดจำจุดบริการผ่าน URL
     const url = new URL(window.location.href);
+
+    url.searchParams.delete("servicePointIds");
     url.searchParams.set("servicePointId", id);
-    window.history.replaceState({}, "", url.toString());
+
+    window.history.replaceState(window.history.state, "", url.toString());
   }
 
   async function manualRefresh() {
@@ -167,6 +179,9 @@ export function QueueDashboard() {
     <div className="screen-shell">
       <QueueNavbar
         activePointName={activePointName}
+        servicePointId={servicePointId}
+        points={points}
+        onChangePoint={changePoint}
         healthy={healthy}
         soundOn={soundOn}
         audioReady={audioReady}

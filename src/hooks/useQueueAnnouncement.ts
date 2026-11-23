@@ -14,7 +14,7 @@ type Props = {
   soundOn: boolean;
 };
 
-const QUEUE_PAUSE_MS = 250;
+const QUEUE_PAUSE_MS = 200;
 const BROADCAST_POLL_MS = 2_000;
 
 const keyOf = (item: QueueItem) =>

@@ -2,37 +2,24 @@
 
 import { CircleAlert } from "lucide-react";
 
-import QueueHeader from "./QueueHeader";
 import CurrentQueueCard from "./CurrentQueueCard";
 import RecentQueueList from "./RecentQueueList";
-import QueueStatusFooter from "./QueueStatusFooter";
 
 import type { QueuePanelProps } from "@/types/queueType";
 
 export default function QueuePanel({
-  servicePointId,
   current,
   others,
   queue,
   error,
-  refreshing,
-  lastSuccess,
-  manualRefresh,
+
   queueTime,
-  bangkokTime,
 }: QueuePanelProps) {
   return (
     <section
       aria-label="ระบบแสดงคิวรับบริการ"
       className="flex min-h-[580px] min-w-0 flex-col gap-4 xl:min-h-0"
     >
-      {/* <QueueHeader
-        servicePointId={servicePointId}
-        refreshing={refreshing}
-        error={error}
-        onRefresh={manualRefresh}
-      /> */}
-
       {error && (
         <div
           role="alert"
@@ -50,14 +37,6 @@ export default function QueuePanel({
         loading={!queue && !error}
         queueTime={queueTime}
       />
-
-      {/* <QueueStatusFooter
-        error={error}
-        refreshing={refreshing}
-        lastSuccess={lastSuccess}
-        demo={Boolean(queue?.demo)}
-        bangkokTime={bangkokTime}
-      /> */}
     </section>
   );
 }
