@@ -4,110 +4,75 @@ import { checkOrigin, setAdminCookie, validPassword } from "@/lib/media/auth";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NO_CACHE = { "Cache-Control": "no-store" };
+
 export async function POST(req: Request) {
   if (!checkOrigin(req)) {
     return NextResponse.json(
-      {
-        ok: false,
-        error: "Origin ไม่ถูกต้อง",
-      },
-      { status: 403 },
+      { ok: false, error: "Origin ไม่ถูกต้อง" },
+      { status: 403, headers: NO_CACHE },
     );
   }
 
   try {
-    const envPassword = process.env.MEDIA_ADMIN_PASSWORD;
-    const sessionSecret = process.env.MEDIA_SESSION_SECRET;
-
-    // ตรวจสอบ Environment
-    if (!envPassword || envPassword.length < 4) {
-      console.error("[MEDIA LOGIN] Invalid admin configuration");
-
+    if (
+      !process.env.MEDIA_ADMIN_PASSWORD ||
+      process.env.MEDIA_ADMIN_PASSWORD.length < 4 ||
+      !process.env.MEDIA_SESSION_SECRET ||
+      process.env.MEDIA_SESSION_SECRET.length < 32
+    ) {
+      console.error("[MEDIA ADMIN] Missing or invalid auth environment");
       return NextResponse.json(
         {
           ok: false,
-          error: "กรุณาตั้งค่า MEDIA_ADMIN_PASSWORD ใน .env",
+          error: "ระบบผู้ดูแลยังไม่ได้ตั้งค่า กรุณาติดต่อผู้ดูแลเซิร์ฟเวอร์",
         },
-        { status: 500 },
+        { status: 503, headers: NO_CACHE },
       );
     }
 
-    if (!sessionSecret || sessionSecret.length < 32) {
-      console.error("[MEDIA LOGIN] Invalid session configuration");
-
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
       return NextResponse.json(
-        {
-          ok: false,
-          error: "กรุณาตั้งค่า MEDIA_SESSION_SECRET ใน .env",
-        },
-        { status: 500 },
+        { ok: false, error: "ข้อมูลเข้าสู่ระบบไม่ถูกต้อง" },
+        { status: 400, headers: NO_CACHE },
       );
     }
-
-    const body: unknown = await req.json();
 
     if (
       !body ||
       typeof body !== "object" ||
       !("password" in body) ||
-      typeof body.password !== "string"
+      typeof body.password !== "string" ||
+      body.password.length === 0 ||
+      body.password.length > 1024
     ) {
       return NextResponse.json(
-        {
-          ok: false,
-          error: "กรุณากรอกรหัสผ่าน",
-        },
-        { status: 400 },
+        { ok: false, error: "กรุณากรอกรหัสผ่าน" },
+        { status: 400, headers: NO_CACHE },
       );
     }
 
-    const password = body.password;
-    const isValid = validPassword(password);
-
-    // Debug เฉพาะ Development
-    if (process.env.NODE_ENV === "development") {
-      console.log("[MEDIA ADMIN LOGIN DEBUG]", {
-        envLoaded: true,
-        envLength: envPassword.length,
-        inputLength: password.length,
-        passwordMatch: isValid,
-      });
-    }
-
-    if (!isValid) {
+    if (!validPassword(body.password)) {
       return NextResponse.json(
-        {
-          ok: false,
-          error: "รหัสผ่านไม่ถูกต้อง",
-        },
-        { status: 401 },
+        { ok: false, error: "รหัสผ่านไม่ถูกต้อง" },
+        { status: 401, headers: NO_CACHE },
       );
     }
 
     const response = NextResponse.json(
-      {
-        ok: true,
-        message: "เข้าสู่ระบบสำเร็จ",
-      },
-      {
-        headers: {
-          "Cache-Control": "no-store",
-        },
-      },
+      { ok: true, message: "เข้าสู่ระบบสำเร็จ" },
+      { headers: NO_CACHE },
     );
-
     setAdminCookie(response);
-
     return response;
   } catch (error) {
-    console.error("[MEDIA ADMIN LOGIN ERROR]", error);
-
+    console.error("[MEDIA ADMIN LOGIN]", error);
     return NextResponse.json(
-      {
-        ok: false,
-        error: "เกิดข้อผิดพลาดในการเข้าสู่ระบบ",
-      },
-      { status: 500 },
+      { ok: false, error: "เกิดข้อผิดพลาดในการเข้าสู่ระบบ" },
+      { status: 500, headers: NO_CACHE },
     );
   }
 }

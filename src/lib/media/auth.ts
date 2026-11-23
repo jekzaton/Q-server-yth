@@ -1,78 +1,128 @@
 import "server-only";
+
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
-const cookieName = "yth_media_admin";
-const ttlSeconds = 12 * 60 * 60;
-function secret() {
-  if (
-    !process.env.MEDIA_SESSION_SECRET ||
-    process.env.MEDIA_SESSION_SECRET.length < 32
-  ) {
+const COOKIE_NAME = "yth_media_admin";
+const SESSION_TTL_SECONDS = 12 * 60 * 60;
+
+function sessionSecret(): string {
+  const value = process.env.MEDIA_SESSION_SECRET;
+  if (!value || value.length < 32) {
     throw new Error("Set MEDIA_SESSION_SECRET to at least 32 characters");
   }
-  return process.env.MEDIA_SESSION_SECRET;
+  return value;
 }
-function sign(payload: string) {
-  return createHmac("sha256", secret()).update(payload).digest("hex");
+
+/**
+ * For an HTTP-only internal test deployment, set ADMIN_COOKIE_SECURE=false.
+ * Keep this true (default in production) when serving the admin over HTTPS.
+ */
+function secureCookie(): boolean {
+  const configured = process.env.ADMIN_COOKIE_SECURE?.trim().toLowerCase();
+  if (configured === "true") return true;
+  if (configured === "false") return false;
+  return process.env.NODE_ENV === "production";
 }
-function same(a: string, b: string) {
-  const aa = Buffer.from(a, "utf8");
-  const bb = Buffer.from(b, "utf8");
-  return aa.length === bb.length && timingSafeEqual(aa, bb);
+
+function signatureFor(payload: string): string {
+  return createHmac("sha256", sessionSecret()).update(payload).digest("hex");
 }
-export function validPassword(value: string) {
+
+function safeEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a, "utf8");
+  const right = Buffer.from(b, "utf8");
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+export function validPassword(value: string): boolean {
   const expected = process.env.MEDIA_ADMIN_PASSWORD;
-  if (!expected || expected.length < 4)
+  if (!expected || expected.length < 4) {
     throw new Error("Set MEDIA_ADMIN_PASSWORD (4+ chars)");
-  return same(
-    createHash("sha256").update(value).digest("hex"),
-    createHash("sha256").update(expected).digest("hex"),
+  }
+  const actualHash = createHash("sha256").update(value).digest();
+  const expectedHash = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(actualHash, expectedHash);
+}
+
+function cookieOptions(maxAge: number) {
+  return {
+    httpOnly: true,
+    sameSite: "strict" as const,
+    secure: secureCookie(),
+    path: "/",
+    maxAge,
+  };
+}
+
+export function setAdminCookie(res: NextResponse): void {
+  const expires = String(Date.now() + SESSION_TTL_SECONDS * 1000);
+  res.cookies.set(
+    COOKIE_NAME,
+    `${expires}.${signatureFor(expires)}`,
+    cookieOptions(SESSION_TTL_SECONDS),
   );
 }
-export function setAdminCookie(res: NextResponse) {
-  const expires = String(Date.now() + ttlSeconds * 1000);
-  res.cookies.set(cookieName, `${expires}.${sign(expires)}`, {
-    httpOnly: true,
-    sameSite: "strict",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: ttlSeconds,
-  });
+
+export function clearAdminCookie(res: NextResponse): void {
+  res.cookies.set(COOKIE_NAME, "", cookieOptions(0));
 }
-export function clearAdminCookie(res: NextResponse) {
-  res.cookies.set(cookieName, "", {
-    httpOnly: true,
-    sameSite: "strict",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: 0,
-  });
+
+export async function isAdmin(): Promise<boolean> {
+  const raw = (await cookies()).get(COOKIE_NAME)?.value ?? "";
+  const parts = raw.split(".");
+  if (parts.length !== 2) return false;
+
+  const [expires, signature] = parts;
+  if (!/^\d{13}$/.test(expires) || !/^[a-f0-9]{64}$/.test(signature)) {
+    return false;
+  }
+
+  const expiresAt = Number(expires);
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+    return false;
+  }
+
+  // A server missing its secret should fail closed instead of admitting users.
+  return safeEqual(signature, signatureFor(expires));
 }
-export async function isAdmin() {
-  const raw = (await cookies()).get(cookieName)?.value ?? "";
-  const [expires, signature, extra] = raw.split(".");
-  if (extra || !expires || !signature || !/^\d+$/.test(expires)) return false;
-  if (Number(expires) < Date.now()) return false;
-  return same(signature, sign(expires));
-}
-export async function requireAdmin() {
+
+export async function requireAdmin(): Promise<NextResponse | null> {
   return (await isAdmin())
     ? null
-    : NextResponse.json({ error: "กรุณาเข้าสู่ระบบผู้ดูแล" }, { status: 401 });
+    : NextResponse.json(
+        { error: "กรุณาเข้าสู่ระบบผู้ดูแล" },
+        { status: 401, headers: { "Cache-Control": "no-store" } },
+      );
 }
-// All writes must come from same-origin browsers; use HTTPS outside trusted LAN.
-export function checkOrigin(req: Request) {
+
+/** Require exact same-origin for state-changing Admin API requests. */
+export function checkOrigin(req: Request): boolean {
   const origin = req.headers.get("origin");
-  if (!origin) return false;
+  if (!origin || origin === "null") return false;
+
   try {
-    const originUrl = new URL(origin);
-    const url = new URL(req.url);
-    const forwarded = req.headers.get("x-forwarded-host");
+    const requestedOrigin = new URL(origin);
+    if (!["http:", "https:"].includes(requestedOrigin.protocol)) {
+      return false;
+    }
+
+    const requestUrl = new URL(req.url);
+    // Next.js standalone behind Docker port mapping can receive an internal
+    // request URL. Host (or X-Forwarded-Host from a trusted proxy) reflects the
+    // public hostname that the browser used, including its external port.
+    const effectiveHost =
+      req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+      req.headers.get("host")?.trim() ||
+      requestUrl.host;
+
     return (
-      originUrl.host === url.host ||
-      (forwarded != null && originUrl.host === forwarded)
+      requestedOrigin.host.toLowerCase() === effectiveHost.toLowerCase() &&
+      requestedOrigin.protocol ===
+        (req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim()
+          ? `${req.headers.get("x-forwarded-proto")!.split(",")[0]!.trim()}:`
+          : requestUrl.protocol)
     );
   } catch {
     return false;
