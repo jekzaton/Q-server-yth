@@ -20,3 +20,52 @@ CREATE TABLE IF NOT EXISTS queue_media_items (
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_queue_media_enabled_sort (enabled, sort_order)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+เพิ่ม Flag ปลดล็อกเสียงอัตโนมัติในคำสั่งเปิด Chromium (Autostart / Kiosk):
+แก้ไขไฟล์เปิด Kiosk ของ Raspberry Pi 4 (เช่น ~/.config/wayfire.ini หรือ /etc/xdg/lxsession/LXDE-pi/autostart) ให้มี --autoplay-policy=no-user-gesture-required ต่อท้ายคำสั่งเปิดเบราว์เซอร์:
+chromium-browser --kiosk --autoplay-policy=no-user-gesture-required --noerrdialogs --disable-infobars http://<IP-ของ-DOCKER-SERVER>:3000
+
+
+รันคำสั่งปลดล็อก Autoplay ของ Chrome ระดับเครื่อง
+เปิด Command Prompt (CMD) แบบ Administrator
+reg add "HKLM\SOFTWARE\Policies\Google\Chrome" /v AutoplayAllowed /t REG_DWORD /d 1 /f
+
+
+ตัวเลือกที่ 1: WPE WebKit (cog) + cage (แนะนำที่สุด — เบาและลื่นระดับป้ายโฆษณาดิจิทัล)จุดเด่น: กิน RAM เพียง ~200MB (เบากว่า Chromium 4–5 เท่า) ทำงานตรงผ่าน Wayland โดยไม่ต้องโหลดหน้าจอ Desktop มาถ่วงเครื่อง ใช้เอนจิน GStreamer ถอดรหัสวิดีโอ .mp4 ได้ลื่น และ ไม่บล็อกเสียงอัตโนมัติ1ติดตั้ง Cog, Cage และ GStreamer Codecs:ติดตั้งเอนจินเว็บแบบเบาและตัวถอดรหัสวิดีโอ MP4เปิด Terminal บน Raspberry Pi 4 แล้วรันคำสั่งนี้เพื่อติดตั้งตัวแสดงผลเว็บและตัวถอดรหัสวิดีโอ H.264/MP4:Bashsudo apt update
+sudo apt install -y cage cog gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+Verification: รันคำสั่ง cog --version หากแสดงเลขเวอร์ชันของ Cog แสดงว่าติดตั้งสำเร็จ2ทดสอบเปิดหน้าจอคิวและเช็กเสียง:ทดสอบรันหน้าจอคิวผ่านพอร์ต 3007 (ตาม compose.yaml)รันคำสั่งด้านล่างใน Terminal เพื่อทดสอบเปิดหน้าจอคิวแบบเต็มจอทันที:Bashcage -s -- cog --platform=wl http://localhost:3007/?servicePointId=101
+Verification: หน้าจอคิวจะแสดงเต็มจอทันที วิดีโอ .mp4 ด้านซ้ายเล่นได้ลื่นไม่กระตุก และเมื่อกดเรียกคิว เสียงประกาศจะดังออกลำโพงทันทีโดยไม่ต้องคลิกหน้าจอ (กด Ctrl + Alt + F2 หรือ Alt + F4 เพื่อออกจากหน้าจอทดสอบ)3ตั้งค่า Auto-Login และเปิดหน้าจออัตโนมัติ:ตั้งให้เปิดอัตโนมัติทุกครั้งที่เสียบปลั๊กไฟตั้งค่า Raspberry Pi OS ให้บูตเข้าหน้า Console แบบ Auto-Login:Bashsudo raspi-config nonint do_boot_behaviour B2
+sudo raspi-config nonint do_audio 1
+เพิ่มคำสั่งเปิดหน้าจออัตโนมัติลงท้ายไฟล์ ~/.profile:Bashcat << 'EOF' >> ~/.profile
+
+if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
+  exec cage -s -- cog --platform=wl http://localhost:3007/?servicePointId=101
+fi
+EOF
+Verification: รีบูตเครื่องด้วยคำสั่ง sudo reboot เครื่องจะบูตตรงเข้าหน้าจอคิวทันทีภายในไม่กี่วินาทีโดยไม่โหลด Desktop ที่กิน RAMตัวเลือกที่ 2: Firefox ESR โหมด Kiosk (เหมาะถ้ายังต้องการใช้งานหน้าจอ Desktop ปกติ)จุดเด่น: กินทรัพยากรน้อยกว่า Chromium บน Raspberry Pi OS จัดการแคชวิดีโอ .mp4 ได้เสถียรกว่า และสามารถบังคับปลดล็อกเสียงอัตโนมัติถาวรผ่านไฟล์นโยบายได้ 100%1ติดตั้งเบราว์เซอร์และตั้งค่าอนุญาตเสียงอัตโนมัติ:ติดตั้ง Firefox ESR และสร้างไฟล์ปลดล็อกเสียงถาวรเปิด Terminal บน Raspberry Pi 4 แล้วรันคำสั่งชุดนี้:Bashsudo apt update
+sudo apt install -y firefox-esr
+
+# บังคับอนุญาตเล่นเสียงอัตโนมัติทุกเว็บถาวร (ไม่ต้องคลิกหน้าจอ)
+sudo mkdir -p /etc/firefox-esr/policies
+cat << 'EOF' | sudo tee /etc/firefox-esr/policies/policies.json > /dev/null
+{
+  "policies": {
+    "Permissions": {
+      "Autoplay": {
+        "Default": "allow-audio-video"
+      }
+    }
+  }
+}
+EOF
+Verification: เปิด Firefox ESR แล้วพิมพ์ about:policies ในช่อง URL ต้องขึ้นรายการ Permissions (Autoplay: allow-audio-video) สถานะ Active2สร้างไฟล์ Autostart สำหรับ Firefox Kiosk:ตั้งเปิดเต็มจออัตโนมัติเมื่อเข้าหน้า Desktopรันคำสั่งนี้เพื่อสร้างไฟล์เปิดหน้าจอคิวอัตโนมัติ (อย่าลืมปิด Autostart ของ Chromium ตัวเดิมหากเคยสร้างไว้):Bashrm -f ~/.config/autostart/queue-tv.desktop
+mkdir -p ~/.config/autostart
+
+cat << 'EOF' > ~/.config/autostart/queue-firefox.desktop
+[Desktop Entry]
+Type=Application
+Name=Queue Display Firefox
+Exec=firefox-esr --kiosk http://localhost:3007/?servicePointId=101
+X-GNOME-Autostart-enabled=true
+EOF
+Verification: รีบูตเครื่องด้วย sudo reboot หน้าจอ Firefox จะเปิดเต็มจอและเล่นทั้งวิดีโอพร้อมเสียงเรียกคิวอัตโนมัติทันทีโดยไม่มีแถบเตือนบล็อกเสียงอีกต่อไป

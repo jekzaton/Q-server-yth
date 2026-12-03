@@ -1,7 +1,7 @@
 node_modules
 .next
 .git
-.env
-.env.local
-.env.*.local
-*.log
+storage/media/*
+storage/queue-voice-cache/*
+!storage/media/.gitkeep
+!storage/queue-voice-cache/.gitkeep

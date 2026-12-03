@@ -1,25 +1,18 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { EdgeTTS } from "node-edge-tts";
 import { cleanupQueueVoiceCacheIfNeeded } from "./queue-voice-cleanup";
 
-// =========================================
-// CONFIG
-// =========================================
 const CACHE_DIR = path.resolve(
   process.env.QUEUE_VOICE_CACHE_DIR ||
     path.join(process.cwd(), "storage", "queue-voice-cache"),
 );
 
-const VOICE = "th-TH-PremwadeeNeural";
-const VOICE_RATE = "-25%";
-// Bump when changing pronunciation or speed to regenerate cached speech.
-const VOICE_VERSION = "thai-digits-real-pause-v4";
+const VOICE = "google-th-TH";
+const VOICE_VERSION = "google-tts-v2";
 
-// Deduplicate concurrent synthesis of the same announcement in one process.
 const pending = new Map<string, Promise<Buffer>>();
 
 const THAI_DIGITS: Record<string, string> = {
@@ -45,7 +38,6 @@ export function queueNumberToThai(queueNumber: string): string {
   return [...number].map((digit) => THAI_DIGITS[digit]).join(" ");
 }
 
-// แบ่งเสียงเป็น 2 ช่วง เพื่อพักจริงก่อนอ่านชื่อห้อง
 export function queueAnnouncementParts(queueNumber: string, roomName: string) {
   const number = queueNumberToThai(queueNumber);
 
@@ -62,20 +54,44 @@ export function queueAnnouncementParts(queueNumber: string, roomName: string) {
   };
 }
 
-// คงไว้เพื่อรองรับ API/โค้ดเก่าที่ต้องการประโยคเดียว
 export function queueAnnouncement(
   queueNumber: string,
   roomName: string,
 ): string {
   const parts = queueAnnouncementParts(queueNumber, roomName);
-
   return `${parts.number} ... ${parts.location}`;
 }
 
-/**
- * Return cached MP3 or synthesize it with Edge TTS and cache it.
- * New texts require network access to the Edge TTS service.
- */
+async function fetchGoogleTTSBuffer(text: string): Promise<Buffer> {
+  const url = new URL("https://translate.google.com/translate_tts");
+  url.searchParams.set("ie", "UTF-8");
+  url.searchParams.set("q", text);
+  url.searchParams.set("tl", "th");
+  url.searchParams.set("client", "tw-ob");
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8_000);
+
+  try {
+    const res = await fetch(url.toString(), {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      },
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      throw new Error(`Google TTS HTTP ${res.status}`);
+    }
+
+    const arrayBuffer = await res.arrayBuffer();
+    return Buffer.from(arrayBuffer);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function generateThaiAudio(rawText: string): Promise<Buffer> {
   const text = String(rawText ?? "")
     .replace(/\s+/g, " ")
@@ -88,15 +104,13 @@ export async function generateThaiAudio(rawText: string): Promise<Buffer> {
     throw new Error("ข้อความมีอักขระที่ไม่รองรับ");
   }
 
-  // Cleanup only after input validation; the cleanup module throttles execution.
   await cleanupQueueVoiceCacheIfNeeded();
 
   const digest = createHash("sha256")
-    .update(`${VOICE}|${VOICE_RATE}|${VOICE_VERSION}|${text}`)
+    .update(`${VOICE}|${VOICE_VERSION}|${text}`)
     .digest("hex");
   const destination = path.join(CACHE_DIR, `${digest}.mp3`);
 
-  // Check a pending task before hitting the disk to avoid reading half-written files.
   const inProgress = pending.get(digest);
   if (inProgress) return inProgress;
 
@@ -113,22 +127,12 @@ export async function generateThaiAudio(rawText: string): Promise<Buffer> {
     const temp = path.join(CACHE_DIR, `${digest}.${randomUUID()}.tmp.mp3`);
 
     try {
-      const tts = new EdgeTTS({
-        voice: VOICE,
-        lang: "th-TH",
-        outputFormat: "audio-24khz-48kbitrate-mono-mp3",
-        rate: VOICE_RATE,
-        pitch: "+0Hz",
-        volume: "+0%",
-        timeout: 20_000,
-      });
-
-      await tts.ttsPromise(text, temp);
-      const audio = await readFile(temp);
+      const audio = await fetchGoogleTTSBuffer(text);
       if (audio.length < 100) {
         throw new Error("บริการเสียงส่งข้อมูลไม่ครบ");
       }
 
+      await writeFile(temp, audio);
       await rename(temp, destination);
       return audio;
     } finally {

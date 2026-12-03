@@ -2,16 +2,33 @@ services:
   yth-queue:
     build:
       context: .
+      dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_DEFAULT_SERVICE_POINT_ID: ${NEXT_PUBLIC_DEFAULT_SERVICE_POINT_ID:-1}
+    image: yth-queue-display:latest
     container_name: yth-queue-display
     ports:
       - "3007:3000"
     env_file:
       - .env
+    environment:
+      NODE_ENV: production
+      QUEUE_VOICE_CACHE_DIR: /app/storage/queue-voice-cache
     volumes:
       - ./storage/media:/app/storage/media
+      - ./storage/queue-voice-cache:/app/storage/queue-voice-cache
+    # คุมเพดาน RAM ของ Container เพื่อเหลือ RAM ให้ Chromium เปิดวิดีโอบน Pi 4 ได้ลื่นๆ
+    mem_limit: 768m
+    memswap_limit: 1024m
+    # ใช้ tmpfs สำหรับไฟล์ชั่วคราว ลดการเขียนลง SD Card ของ Raspberry Pi 4
+    tmpfs:
+      - /tmp:size=64m,mode=1777
     restart: unless-stopped
     init: true
     security_opt:
       - no-new-privileges:true
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -36,9 +36,15 @@ export function QueueDashboard() {
   const [refreshing, setRefreshing] = useState(false);
   const pollRequestRef = useRef(0);
 
+  // อัปเดตเวลาทุก 15 วินาที (หรือเมื่อเปลี่ยนนาที) ลดการ Re-render ทั้งหน้าจอทุกวินาทีบน Pi 4
   useEffect(() => {
     setNow(new Date());
-    const clock = window.setInterval(() => setNow(new Date()), 1_000);
+    const clock = window.setInterval(() => {
+      const current = new Date();
+      setNow((prev) =>
+        !prev || prev.getMinutes() !== current.getMinutes() ? current : prev,
+      );
+    }, 5_000);
     return () => window.clearInterval(clock);
   }, []);
 
@@ -70,9 +76,7 @@ export function QueueDashboard() {
           setPoints(result.points);
         }
       })
-      .catch(() => {
-        // The queue panel reports connection problems separately.
-      });
+      .catch(() => {});
     return () => controller.abort();
   }, []);
 
@@ -118,30 +122,21 @@ export function QueueDashboard() {
 
   function changePoint(id: string) {
     if (!/^\d{1,10}$/.test(id)) return;
-
     if (id === servicePointId) {
       setSettingsOpen(false);
       return;
     }
 
     ++pollRequestRef.current;
-
-    // เปลี่ยนจุดบริการ
     setServicePointId(id);
-
-    // ล้างข้อมูลคิวเดิมระหว่างรอคิวใหม่
     setQueue(null);
     setError(null);
     setLastSuccess(null);
-
     setSettingsOpen(false);
 
-    // เปลี่ยน URL และจดจำจุดบริการผ่าน URL
     const url = new URL(window.location.href);
-
     url.searchParams.delete("servicePointIds");
     url.searchParams.set("servicePointId", id);
-
     window.history.replaceState(window.history.state, "", url.toString());
   }
 
@@ -159,9 +154,7 @@ export function QueueDashboard() {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else await document.documentElement.requestFullscreen();
-    } catch {
-      // Fullscreen can be disabled by kiosk browser policies.
-    }
+    } catch {}
   }
 
   const activePointName =
@@ -175,8 +168,19 @@ export function QueueDashboard() {
   const { enableAudio, testAnnouncement, voiceError, audioReady } =
     useQueueAnnouncement({ current, servicePointId, soundOn });
 
+  useEffect(() => {
+    if (soundOn && !audioReady) {
+      enableAudio();
+    }
+  }, [soundOn, audioReady, servicePointId, enableAudio]);
+
   return (
-    <div className="screen-shell">
+    <div
+      className="screen-shell"
+      onPointerDownCapture={() => {
+        if (soundOn && !audioReady) enableAudio();
+      }}
+    >
       <QueueNavbar
         activePointName={activePointName}
         servicePointId={servicePointId}
@@ -202,62 +206,66 @@ export function QueueDashboard() {
         onToggleFullscreen={toggleFullscreen}
       />
 
-      {/* Only report actual voice failures; no banner for browser permission prompts. */}
-      {voiceError &&
-        !/อนุญาตเสียง|เปิดลำโพง|เปิดเสียงบน Navbar|ยังไม่ได้เปิดระบบเสียง|ระบบเสียงถูกระงับ|รอเปิดเสียง|กรุณาคลิกปุ่มลำโพง/.test(
-          voiceError,
-        ) && (
-          <div
-            role="alert"
-            className="bg-red-50 px-5 py-2 text-sm font-semibold text-red-700"
-          >
-            ระบบเสียง: {voiceError}
-          </div>
-        )}
+      {soundOn && !audioReady && (
+        <button
+          type="button"
+          onClick={enableAudio}
+          className="flex w-full cursor-pointer items-center justify-center gap-2.5 bg-amber-500 px-4 py-2 text-sm font-extrabold text-slate-950"
+        >
+          <Volume2 size={18} className="shrink-0" />
+          <span>
+            เบราว์เซอร์ปิดเสียงอัตโนมัติอยู่ — คลิกแถบนี้ 1
+            ครั้งเพื่อเปิดเสียงประกาศเรียกคิว
+          </span>
+        </button>
+      )}
 
+      {voiceError && audioReady && (
+        <div
+          role="alert"
+          className="bg-red-50 px-5 py-2 text-sm font-semibold text-red-700"
+        >
+          ระบบเสียง: {voiceError}
+        </div>
+      )}
+
+      {/* ตัด backdrop-blur และ blur-3xl ออกเพื่อลดภาระ GPU บน Raspberry Pi 4 */}
       <main
         className="
-          relative isolate flex min-h-0 w-full min-w-0 flex-1
+          relative flex min-h-0 w-full min-w-0 flex-1
           flex-col gap-3 overflow-x-hidden
-          bg-gradient-to-br from-[#eef6fb] via-[#f4f8fc] to-[#eaf7f5]
-          p-3 sm:gap-4 sm:p-4
+          bg-[#eef6fb]
+          p-3 sm:gap-3.5 sm:p-3.5
           xl:grid xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]
-          xl:items-stretch xl:gap-4
+          xl:items-stretch
           2xl:grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)]
         "
       >
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -right-24 -top-24 -z-10 h-72 w-72 rounded-full bg-teal-200/20 blur-3xl"
-        />
-
         <section
           aria-label="สื่อประชาสัมพันธ์สุขภาพ"
           className="flex min-h-[400px] min-w-0 flex-col gap-3 sm:min-h-[500px] xl:min-h-0 xl:h-full"
         >
           <div
             className="
-              flex min-h-[56px] flex-wrap items-center justify-between gap-3
-              rounded-2xl border border-white/70 bg-white/75 px-3 py-2.5
-              shadow-[0_4px_20px_-12px_rgba(8,70,100,.22)]
-              backdrop-blur-sm sm:px-4
+              flex min-h-[54px] flex-wrap items-center justify-between gap-3
+              rounded-2xl border border-slate-200/80 bg-white px-3 py-2
+              shadow-xs sm:px-4
             "
           >
             <div className="flex min-w-0 items-center gap-3">
               <span
                 className="
-                  flex h-10 w-10 shrink-0 items-center justify-center
-                  rounded-xl bg-gradient-to-br from-[#d7f5ef] to-[#d8ecff]
-                  text-[#087e91]
+                  flex h-9 w-9 shrink-0 items-center justify-center
+                  rounded-xl bg-[#d7f5ef] text-[#087e91]
                 "
               >
-                <MonitorPlay size={21} strokeWidth={2.1} />
+                <MonitorPlay size={20} strokeWidth={2.1} />
               </span>
               <div className="min-w-0">
-                <h1 className="text-sm font-black leading-tight text-[#123653] sm:text-base 2xl:text-lg">
+                <h1 className="text-sm font-black leading-tight text-[#123653] sm:text-base">
                   สาระสุขภาพและประชาสัมพันธ์
                 </h1>
-                <p className="mt-0.5 text-[10px] font-bold tracking-[.06em] text-slate-400 sm:text-xs">
+                <p className="mt-0.5 text-[10px] font-bold tracking-[.06em] text-slate-400">
                   HEALTH INFORMATION &amp; ANNOUNCEMENT
                 </p>
               </div>
@@ -265,14 +273,11 @@ export function QueueDashboard() {
             <div
               className="
                 hidden shrink-0 items-center gap-2 rounded-full border
-                border-teal-100 bg-teal-50 px-3 py-1.5
+                border-teal-100 bg-teal-50 px-3 py-1
                 text-[11px] font-bold text-teal-700 sm:inline-flex
               "
             >
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inset-0 rounded-full bg-teal-400/50" />
-                <span className="relative h-2 w-2 rounded-full bg-teal-500" />
-              </span>
+              <span className="h-2 w-2 rounded-full bg-teal-500" />
               บริการด้วยหัวใจ
             </div>
           </div>
@@ -280,9 +285,9 @@ export function QueueDashboard() {
           <div
             className="
               flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden
-              rounded-[26px] shadow-[0_12px_35px_-18px_rgba(8,64,95,.4)]
+              rounded-[24px] bg-black shadow-md
               [&>section]:min-h-[360px] [&>section]:w-full
-              [&>section]:flex-1 [&>section]:rounded-[26px]
+              [&>section]:flex-1 [&>section]:rounded-[24px]
               xl:[&>section]:min-h-0
             "
           >
@@ -318,7 +323,7 @@ export function QueueDashboard() {
 
       {settingsOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#061b2d]/70 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
           role="presentation"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setSettingsOpen(false);
@@ -467,23 +472,16 @@ export function QueueDashboard() {
                   ทดสอบเสียงประกาศ
                 </button>
               </div>
-              {voiceError &&
-                !/อนุญาตเสียง|เปิดลำโพง|เปิดเสียงบน Navbar|ยังไม่ได้เปิดระบบเสียง|ระบบเสียงถูกระงับ|รอเปิดเสียง|กรุณาคลิกปุ่มลำโพง/.test(
-                  voiceError,
-                ) && (
-                  <p
-                    role="alert"
-                    className="mt-3 text-xs font-semibold text-red-700"
-                  >
-                    {voiceError}
-                  </p>
-                )}
+              {voiceError && (
+                <p
+                  role="alert"
+                  className="mt-3 text-xs font-semibold text-red-700"
+                >
+                  {voiceError}
+                </p>
+              )}
             </div>
 
-            <p className="mt-5 text-sm leading-relaxed text-slate-500">
-              เลือกจุดบริการที่จะแสดงบนจอ กดทดสอบเสียงเมื่อเริ่มใช้งาน
-              และกดไอคอนเต็มหน้าจอสำหรับแสดงบนทีวี
-            </p>
             <button
               type="button"
               onClick={() => setSettingsOpen(false)}
