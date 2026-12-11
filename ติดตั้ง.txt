@@ -31,41 +31,76 @@ chromium-browser --kiosk --autoplay-policy=no-user-gesture-required --noerrdialo
 reg add "HKLM\SOFTWARE\Policies\Google\Chrome" /v AutoplayAllowed /t REG_DWORD /d 1 /f
 
 
-ตัวเลือกที่ 1: WPE WebKit (cog) + cage (แนะนำที่สุด — เบาและลื่นระดับป้ายโฆษณาดิจิทัล)จุดเด่น: กิน RAM เพียง ~200MB (เบากว่า Chromium 4–5 เท่า) ทำงานตรงผ่าน Wayland โดยไม่ต้องโหลดหน้าจอ Desktop มาถ่วงเครื่อง ใช้เอนจิน GStreamer ถอดรหัสวิดีโอ .mp4 ได้ลื่น และ ไม่บล็อกเสียงอัตโนมัติ1ติดตั้ง Cog, Cage และ GStreamer Codecs:ติดตั้งเอนจินเว็บแบบเบาและตัวถอดรหัสวิดีโอ MP4เปิด Terminal บน Raspberry Pi 4 แล้วรันคำสั่งนี้เพื่อติดตั้งตัวแสดงผลเว็บและตัวถอดรหัสวิดีโอ H.264/MP4:Bashsudo apt update
-sudo apt install -y cage cog gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-Verification: รันคำสั่ง cog --version หากแสดงเลขเวอร์ชันของ Cog แสดงว่าติดตั้งสำเร็จ2ทดสอบเปิดหน้าจอคิวและเช็กเสียง:ทดสอบรันหน้าจอคิวผ่านพอร์ต 3007 (ตาม compose.yaml)รันคำสั่งด้านล่างใน Terminal เพื่อทดสอบเปิดหน้าจอคิวแบบเต็มจอทันที:Bashcage -s -- cog --platform=wl http://localhost:3007/?servicePointId=101
-Verification: หน้าจอคิวจะแสดงเต็มจอทันที วิดีโอ .mp4 ด้านซ้ายเล่นได้ลื่นไม่กระตุก และเมื่อกดเรียกคิว เสียงประกาศจะดังออกลำโพงทันทีโดยไม่ต้องคลิกหน้าจอ (กด Ctrl + Alt + F2 หรือ Alt + F4 เพื่อออกจากหน้าจอทดสอบ)3ตั้งค่า Auto-Login และเปิดหน้าจออัตโนมัติ:ตั้งให้เปิดอัตโนมัติทุกครั้งที่เสียบปลั๊กไฟตั้งค่า Raspberry Pi OS ให้บูตเข้าหน้า Console แบบ Auto-Login:Bashsudo raspi-config nonint do_boot_behaviour B2
+เพื่อให้ Raspberry Pi 4 เปิดหน้าจอคิว [http://172.16.101.34:3007/?servicePointId=113](http://172.16.101.34:3007/?servicePointId=113) แบบเต็มจออัตโนมัติ (เทียบเท่าการกด F11) เล่นวิดีโอและรูปภาพได้ลื่นไหล ไม่ดับพักหน้าจอ และรันต่อเนื่อง 24 ชั่วโมงพร้อมระบบเปิดใหม่เองอัตโนมัติหากโปรแกรมปิดตัว ให้ใช้ Firefox ESR โหมด Kiosk ร่วมกับสคริปต์ Watchdog ตามขั้นตอนด้านล่างนี้ครับ1ตั้งค่าฮาร์ดแวร์ Raspberry Pi 4:เพิ่มหน่วยความจำชิปกราฟิกและบังคับเสียงออกสาย HDMIเปิด Terminal บน Raspberry Pi 4 แล้วรันคำสั่งนี้เพื่อแบ่ง RAM ให้ GPU 256MB สำหรับถอดรหัสวิดีโอ 1080p และบังคับให้เสียงประกาศออกทางพอร์ต HDMI เข้าทีวี:Bashsudo raspi-config nonint do_memory_split 256
 sudo raspi-config nonint do_audio 1
-เพิ่มคำสั่งเปิดหน้าจออัตโนมัติลงท้ายไฟล์ ~/.profile:Bashcat << 'EOF' >> ~/.profile
-
-if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
-  exec cage -s -- cog --platform=wl http://localhost:3007/?servicePointId=101
-fi
-EOF
-Verification: รีบูตเครื่องด้วยคำสั่ง sudo reboot เครื่องจะบูตตรงเข้าหน้าจอคิวทันทีภายในไม่กี่วินาทีโดยไม่โหลด Desktop ที่กิน RAMตัวเลือกที่ 2: Firefox ESR โหมด Kiosk (เหมาะถ้ายังต้องการใช้งานหน้าจอ Desktop ปกติ)จุดเด่น: กินทรัพยากรน้อยกว่า Chromium บน Raspberry Pi OS จัดการแคชวิดีโอ .mp4 ได้เสถียรกว่า และสามารถบังคับปลดล็อกเสียงอัตโนมัติถาวรผ่านไฟล์นโยบายได้ 100%1ติดตั้งเบราว์เซอร์และตั้งค่าอนุญาตเสียงอัตโนมัติ:ติดตั้ง Firefox ESR และสร้างไฟล์ปลดล็อกเสียงถาวรเปิด Terminal บน Raspberry Pi 4 แล้วรันคำสั่งชุดนี้:Bashsudo apt update
-sudo apt install -y firefox-esr
-
-# บังคับอนุญาตเล่นเสียงอัตโนมัติทุกเว็บถาวร (ไม่ต้องคลิกหน้าจอ)
-sudo mkdir -p /etc/firefox-esr/policies
+Verification: รันคำสั่ง vcgencmd get_mem gpu ใน Terminal ต้องแสดงผลลัพธ์เป็น gpu=256M2ติดตั้งโปรแกรมและตัวถอดรหัสสื่อ (Codecs):ติดตั้ง Firefox ESR, ตัวถอดรหัสวิดีโอ และซ่อนเมาส์ติดตั้ง Firefox ESR (กิน RAM น้อยกว่า Chrome บน Pi 4), ชุดถอดรหัสวิดีโอ FFmpeg/GStreamer และ unclutter สำหรับซ่อนเคอร์เซอร์เมาส์กลางจอ:Bashsudo apt update
+sudo apt install -y firefox-esr ffmpeg gstreamer1.0-libav unclutter
+Verification: รันคำสั่ง firefox-esr --version ต้องแสดงเลขเวอร์ชันของ Firefox ESR โดยไม่ขึ้น Error3ตั้งค่า Firefox ให้เล่นเสียงและวิดีโอลื่นไหล:ปลดล็อกเสียงอัตโนมัติถาวร + เปิดการเร่งความเร็ว GPUสร้างไฟล์นโยบายเพื่ออนุญาตให้เว็บเล่นเสียงและวิดีโอได้ทันทีโดยไม่ต้องคลิกหน้าจอ พร้อมเปิดการเร่งความเร็วกราฟิก (WebRender / Hardware Acceleration):Bashsudo mkdir -p /etc/firefox-esr/policies
 cat << 'EOF' | sudo tee /etc/firefox-esr/policies/policies.json > /dev/null
 {
   "policies": {
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "HardwareAcceleration": true,
     "Permissions": {
       "Autoplay": {
         "Default": "allow-audio-video"
+      }
+    },
+    "Preferences": {
+      "gfx.webrender.all": {
+        "Value": true,
+        "Status": "default"
+      },
+      "media.ffmpeg.vaapi.enabled": {
+        "Value": true,
+        "Status": "default"
+      },
+      "browser.sessionstore.resume_from_crash": {
+        "Value": false,
+        "Status": "default"
       }
     }
   }
 }
 EOF
-Verification: เปิด Firefox ESR แล้วพิมพ์ about:policies ในช่อง URL ต้องขึ้นรายการ Permissions (Autoplay: allow-audio-video) สถานะ Active2สร้างไฟล์ Autostart สำหรับ Firefox Kiosk:ตั้งเปิดเต็มจออัตโนมัติเมื่อเข้าหน้า Desktopรันคำสั่งนี้เพื่อสร้างไฟล์เปิดหน้าจอคิวอัตโนมัติ (อย่าลืมปิด Autostart ของ Chromium ตัวเดิมหากเคยสร้างไว้):Bashrm -f ~/.config/autostart/queue-tv.desktop
+Verification: เปิด Firefox แล้วพิมพ์ about:policies ในช่อง URL ต้องขึ้นสถานะ Active และมีรายการ Autoplay: allow-audio-video4สร้างสคริปต์รันหน้าจอคิวตลอด 24 ชั่วโมง:เปิดเต็มจออัตโนมัติ + กันจอดับ + รีสตาร์ทตัวเองถ้าค้างสร้างไฟล์สคริปต์ ~/start-queue-kiosk.sh ที่สั่งปิดโหมดพักหน้าจอ (Screen Blanking), ซ่อนเมาส์ และวนลูปเปิดหน้าเว็บ [http://172.16.101.34:3007/?servicePointId=113](http://172.16.101.34:3007/?servicePointId=113) ในโหมด --kiosk (เต็มจอทันทีโดยไม่ต้องกด F11 และกด F11 สลับเข้า-ออกได้ตามปกติ):Bashcat << 'EOF' > ~/start-queue-kiosk.sh
+#!/bin/bash
+
+TARGET_URL="http://172.16.101.34:3007/?servicePointId=113"
+
+# ปิดระบบพักหน้าจอและประหยัดพลังงาน (รองรับทั้ง X11 และ Wayland)
+xset s off 2>/dev/null || true
+xset -dpms 2>/dev/null || true
+xset s noblank 2>/dev/null || true
+
+# ซ่อนลูกศรเมาส์เมื่อไม่ขยับเกิน 2 วินาที
+unclutter -idle 2 -root &
+
+# รอจนกว่าเครือข่ายและเซิร์ฟเวอร์คิวจะพร้อมเชื่อมต่อ
+until curl -s --head --request GET "$TARGET_URL" >/dev/null; do
+  sleep 2
+done
+
+# ลบไฟล์ Lock เก่ากรณีไฟดับกะทันหัน ป้องกันหน้าต่างแจ้งเตือน Safe Mode
+rm -rf ~/.mozilla/firefox/*.default-esr/sessionstore* ~/.mozilla/firefox/*.default-esr/.parentlock
+
+# วนลูปรันตลอดเวลา หากเบราว์เซอร์ปิดตัวหรือค้างจะเปิดใหม่ภายใน 2 วินาที
+while true; do
+  MOZ_ENABLE_WAYLAND=1 firefox-esr --kiosk --no-remote "$TARGET_URL"
+  sleep 2
+done
+EOF
+
+chmod +x ~/start-queue-kiosk.sh
+Verification: ทดสอบรันคำสั่ง ~/start-queue-kiosk.sh ใน Terminal หน้าจอ Firefox ต้องเปิดเต็มจอแสดงหน้าคิว servicePointId=113 ทันที และลองกด Alt + F4 ปิดหน้าต่าง ระบบจะต้องเปิดหน้าจอคิวกลับขึ้นมาใหม่เองภายใน 2 วินาที5ตั้งค่าเปิดอัตโนมัติเมื่อบูตเครื่อง (Autostart):ทำงานทันทีทุกครั้งที่เสียบปลั๊กเปิดเครื่อง Raspberry Pi 4ลบไฟล์ Autostart ของเบราว์เซอร์เดิมออก (ถ้ามี) และผูกสคริปต์ start-queue-kiosk.sh เข้ากับระบบ Autostart ของเครื่อง:Bashrm -f ~/.config/autostart/queue-tv.desktop ~/.config/autostart/queue-firefox.desktop
 mkdir -p ~/.config/autostart
 
-cat << 'EOF' > ~/.config/autostart/queue-firefox.desktop
+cat << EOF > ~/.config/autostart/queue-kiosk.desktop
 [Desktop Entry]
 Type=Application
-Name=Queue Display Firefox
-Exec=firefox-esr --kiosk http://localhost:3007/?servicePointId=101
+Name=YTH Queue Kiosk
+Exec=/home/$USER/start-queue-kiosk.sh
 X-GNOME-Autostart-enabled=true
 EOF
-Verification: รีบูตเครื่องด้วย sudo reboot หน้าจอ Firefox จะเปิดเต็มจอและเล่นทั้งวิดีโอพร้อมเสียงเรียกคิวอัตโนมัติทันทีโดยไม่มีแถบเตือนบล็อกเสียงอีกต่อไป
+Verification: รีบูตเครื่องด้วยคำสั่ง sudo reboot เมื่อเปิดเครื่องเสร็จ หน้าจอทีวีจะต้องแสดงหน้าคิว [http://172.16.101.34:3007/?servicePointId=113](http://172.16.101.34:3007/?servicePointId=113) แบบเต็มจอ เล่นวิดีโอลื่นไหล และมีเสียงเรียกคิวออกลำโพงอัตโนมัติทันที

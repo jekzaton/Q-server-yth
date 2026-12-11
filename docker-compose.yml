@@ -1,0 +1,32 @@
+services:
+  q-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: q-server-yth:1.2
+    container_name: q-server-yth
+    restart: unless-stopped
+    ports:
+      - "3007:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - HOSTNAME=0.0.0.0
+      - TZ=Asia/Bangkok
+      - NODE_OPTIONS=--max-old-space-size=512
+    volumes:
+      - ./storage:/app/storage
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+        reservations:
+          memory: 256M

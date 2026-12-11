@@ -1,177 +1,224 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getCurrentQueue } from "@/lib/queue-service";
-import {
-  generateThaiAudio,
-  queueAnnouncement,
-  queueAnnouncementParts,
-} from "@/lib/queue-voice";
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
+import { execFile } from "child_process";
+import { promisify } from "util";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/**
- * API สร้างเสียงเรียกคิวภาษาไทย
- *
- * GET /api/queue/voice
- *   ?servicePointId=113
- *   &queueNumber=185
- *   &calledAt=2026-11-20%2007%3A56%3A55
- *
- * ตัวอย่างเสียง:
- * ขอเชิญหมายเลข หนึ่ง แปด ห้า,
- * ที่จุดบริการ ห้องตรวจฉุกเฉิน,
- * ค่ะ
- *
- * ไม่รับข้อความอิสระจาก Public API
- * เพื่อป้องกันการใช้บริการเสียงโดยไม่ได้รับอนุญาต
- */
+const execFileAsync = promisify(execFile);
 
-export async function GET(request: NextRequest) {
-  const params = request.nextUrl.searchParams;
+const PRIMARY_CACHE_DIR = path.join(
+  process.cwd(),
+  "storage",
+  "queue-voice-cache",
+);
+const FALLBACK_CACHE_DIR = path.join("/tmp", "queue-voice-cache");
 
-  const servicePointId = params.get("servicePointId")?.trim() ?? "";
+const THAI_DIGIT_WORDS: Record<string, string> = {
+  "0": "ศูนย์",
+  "1": "หนึ่ง",
+  "2": "สอง",
+  "3": "สาม",
+  "4": "สี่",
+  "5": "ห้า",
+  "6": "หก",
+  "7": "เจ็ด",
+  "8": "แปด",
+  "9": "เก้า",
+};
 
-  const expectedQueueNumber = params.get("queueNumber")?.trim() ?? "";
+const THAI_LETTER_WORDS: Record<string, string> = {
+  A: "เอ",
+  B: "บี",
+  C: "ซี",
+  D: "ดี",
+  E: "อี",
+  F: "เอฟ",
+  G: "จี",
+  H: "เอช",
+  I: "ไอ",
+  J: "เจ",
+  K: "เค",
+  L: "แอล",
+  M: "เอ็ม",
+  N: "เอ็น",
+  O: "โอ",
+  P: "พี",
+  Q: "คิว",
+  R: "อาร์",
+  S: "เอส",
+  T: "ที",
+  U: "ยู",
+  V: "วี",
+  W: "ดับเบิลยู",
+  X: "เอ็กซ์",
+  Y: "วาย",
+  Z: "แซด",
+};
 
-  const expectedCalledAt = params.get("calledAt")?.trim() ?? "";
+function buildNaturalThaiQueuePhrase(
+  queueNumber: string,
+  servicePointName: string,
+): string {
+  const spelledQueue = queueNumber
+    .trim()
+    .toUpperCase()
+    .split("")
+    .map((char) => {
+      if (THAI_DIGIT_WORDS[char]) return THAI_DIGIT_WORDS[char];
+      if (THAI_LETTER_WORDS[char]) return THAI_LETTER_WORDS[char];
+      if (char === "-" || char === "/") return "ขีด";
+      return char;
+    })
+    .filter(Boolean)
+    .join(" ");
 
-  // ==================================
-  // 1. Validate Service Point
-  // ==================================
+  const cleanServicePoint = servicePointName
+    .trim()
+    .replace(/^(เชิญที่\s*)?(จุดบริการ|ช่องบริการ)\s*/g, "");
 
-  if (!/^\d{1,10}$/.test(servicePointId)) {
-    return NextResponse.json(
-      {
-        error: "servicePointId ไม่ถูกต้อง",
-      },
-      { status: 400 },
-    );
+  return `คิวที่  ${spelledQueue} , เชิญที่จุดบริการ , ${cleanServicePoint} , ค่ะ`;
+}
+
+function resolveWritableCacheDir(): string {
+  for (const dir of [PRIMARY_CACHE_DIR, FALLBACK_CACHE_DIR]) {
+    try {
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch {
+      // ลองโฟลเดอร์สำรองถัดไปหากติดสิทธิ์ Permission ใน Docker
+    }
   }
+  return FALLBACK_CACHE_DIR;
+}
 
-  // ==================================
-  // 2. Validate Requested Queue
-  // ==================================
-
-  if (!expectedQueueNumber || !expectedCalledAt) {
-    return NextResponse.json(
-      {
-        error: "กรุณาระบุ queueNumber และ calledAt",
-      },
-      { status: 400 },
-    );
-  }
+async function generateGoogleTTS(phrase: string): Promise<Buffer | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
 
   try {
-    // ==================================
-    // 3. Load Current Queue From Q4U
-    // ==================================
-
-    const data = await getCurrentQueue(servicePointId);
-
-    const current = data.current;
-
-    if (!current) {
-      return NextResponse.json(
-        {
-          error: "ยังไม่มีคิวที่กำลังเรียก",
-        },
-        { status: 404 },
-      );
-    }
-
-    const queueNumber = String(current.queueNumber ?? "").trim();
-
-    const roomName = String(current.roomName ?? "").trim();
-
-    const calledAt = String(current.calledAt ?? "").trim();
-
-    // ==================================
-    // 4. Validate Queue Information
-    // ==================================
-
-    if (!queueNumber) {
-      return NextResponse.json(
-        {
-          error: "ไม่พบหมายเลขคิว",
-        },
-        { status: 404 },
-      );
-    }
-
-    if (!roomName || roomName.startsWith("รอระบุ")) {
-      return NextResponse.json(
-        {
-          error: "ยังไม่มีห้องตรวจที่พร้อมประกาศ",
-        },
-        { status: 404 },
-      );
-    }
-
-    // ==================================
-    // 5. Prevent Stale Announcements
-    // ==================================
-
-    if (expectedQueueNumber !== queueNumber || expectedCalledAt !== calledAt) {
-      return NextResponse.json(
-        {
-          error: "คิวเปลี่ยนแล้ว กรุณาโหลดข้อมูลใหม่",
-          currentQueueNumber: queueNumber,
-          currentCalledAt: calledAt,
-        },
-        { status: 409 },
-      );
-    }
-
-    const part = request.nextUrl.searchParams.get("part");
-
-    if (part !== null && part !== "number" && part !== "location") {
-      return NextResponse.json(
-        { error: "ส่วนเสียงไม่ถูกต้อง" },
-        { status: 400 },
-      );
-    }
-
-    const parts = queueAnnouncementParts(current.queueNumber, current.roomName);
-
-    const text =
-      part === "number"
-        ? parts.number
-        : part === "location"
-          ? parts.location
-          : queueAnnouncement(current.queueNumber, current.roomName);
-
-    const audio = await generateThaiAudio(text);
-
-    if (!audio || audio.length < 100) {
-      throw new Error("ไม่สามารถสร้างไฟล์เสียงได้");
-    }
-
-    // ==================================
-    // 8. Return MP3
-    // ==================================
-
-    return new NextResponse(new Uint8Array(audio), {
-      status: 200,
+    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=th&q=${encodeURIComponent(
+      phrase,
+    )}`;
+    const res = await fetch(ttsUrl, {
+      signal: controller.signal,
       headers: {
-        "Content-Type": "audio/mpeg",
-        "Content-Length": String(audio.length),
-        "Cache-Control": "private, no-store",
-        "X-Content-Type-Options": "nosniff",
+        "User-Agent":
+          "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        Referer: "https://translate.google.com/",
       },
-    });
-  } catch (error) {
-    console.error("[QUEUE VOICE ERROR]", {
-      servicePointId,
-      expectedQueueNumber,
-      error,
     });
 
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length > 256 ? buf : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function generateOfflineEspeakTTS(
+  phrase: string,
+  hash: string,
+): Promise<Buffer | null> {
+  const outWav = path.join("/tmp", `${hash}.wav`);
+  try {
+    await execFileAsync("espeak-ng", [
+      "-v",
+      "th",
+      "-s",
+      "135",
+      "-p",
+      "55",
+      "-w",
+      outWav,
+      phrase,
+    ]);
+    if (fs.existsSync(outWav)) {
+      const buf = fs.readFileSync(outWav);
+      fs.unlink(outWav, () => {});
+      return buf.length > 256 ? buf : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function buildAudioResponse(buffer: Buffer, contentType: string): NextResponse {
+  return new NextResponse(new Uint8Array(buffer), {
+    status: 200,
+    headers: {
+      "Content-Type": contentType,
+      "Content-Length": String(buffer.length),
+      "Cache-Control": "public, max-age=31536000, immutable",
+    },
+  });
+}
+
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  const queue = searchParams.get("queue") ?? "";
+  const servicePoint = searchParams.get("servicePoint") ?? "ช่องบริการ";
+  const customText = searchParams.get("text") ?? "";
+
+  if (!queue && !customText) {
     return NextResponse.json(
-      {
-        error:
-          "ไม่สามารถสร้างเสียงเรียกคิวได้ กรุณาตรวจสอบระบบ TTS และอินเทอร์เน็ตของเซิร์ฟเวอร์",
-      },
-      { status: 503 },
+      { error: "Missing queue or text parameter" },
+      { status: 400 },
     );
   }
+
+  const phrase =
+    customText.trim().length > 0
+      ? customText.trim()
+      : buildNaturalThaiQueuePhrase(queue, servicePoint);
+
+  const hash = crypto.createHash("sha256").update(`v3:${phrase}`).digest("hex");
+
+  const cacheDir = resolveWritableCacheDir();
+  const cachedMp3 = path.join(cacheDir, `${hash}.mp3`);
+  const cachedWav = path.join(cacheDir, `${hash}.wav`);
+
+  // 1. คืนค่าจาก Cache ทันทีถ้ามีไฟล์อยู่แล้ว
+  if (fs.existsSync(cachedMp3)) {
+    return buildAudioResponse(fs.readFileSync(cachedMp3), "audio/mpeg");
+  }
+
+  if (fs.existsSync(cachedWav)) {
+    return buildAudioResponse(fs.readFileSync(cachedWav), "audio/wav");
+  }
+
+  // 2. ลองสร้างเสียงจาก Google TTS ก่อน
+  const mp3Buffer = await generateGoogleTTS(phrase);
+  if (mp3Buffer) {
+    try {
+      fs.writeFileSync(cachedMp3, mp3Buffer);
+    } catch {
+      // ข้ามการเขียนลงดิสก์หากติดสิทธิ์ แต่ยังส่งเสียงกลับไปเล่นได้ทันที
+    }
+    return buildAudioResponse(mp3Buffer, "audio/mpeg");
+  }
+
+  // 3. สำรอง: สร้างเสียง Offline ด้วย espeak-ng ภายใน Docker Container
+  const wavBuffer = await generateOfflineEspeakTTS(phrase, hash);
+  if (wavBuffer) {
+    try {
+      fs.writeFileSync(cachedWav, wavBuffer);
+    } catch {
+      // ignore write error
+    }
+    return buildAudioResponse(wavBuffer, "audio/wav");
+  }
+
+  // 4. หาก Server สร้างเสียงไม่ได้ ให้ส่ง 204 เพื่อให้ Frontend สลับไปใช้เสียงของเบราว์เซอร์ทันที
+  return new NextResponse(null, { status: 204 });
 }

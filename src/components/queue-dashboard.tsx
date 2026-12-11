@@ -1,497 +1,127 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ArrowUpRight,
-  Check,
-  ChevronDown,
-  CircleAlert,
-  MonitorPlay,
-  Settings2,
-  Volume2,
-  VolumeX,
-  X,
-} from "lucide-react";
-import type { CurrentQueueResponse, ServicePoint } from "@/lib/types";
-import WelcomeMedia from "./queue/WelcomeMedia";
-import QueuePanel from "./queue/QueuePanel";
-import QueueFooter from "./queue/QueueFooter";
-import { bangkokDate, bangkokTime, queueTime } from "@/lib/formatDate";
+import React, { memo, useState, useCallback } from "react";
 import QueueNavbar from "./queue/QueueNavbar";
-import useQueueAnnouncement from "@/hooks/useQueueAnnouncement";
+import WelcomeMedia from "./queue/WelcomeMedia";
+import CurrentQueueCard from "./queue/CurrentQueueCard";
+import RecentQueueList from "./queue/RecentQueueList";
+import QueueStatusFooter from "./queue/QueueStatusFooter";
+import QueueCallModal from "./queue/QueueCallModal";
+import EndpointSelectorModal, {
+  type EndpointConfig,
+} from "./queue/EndpointSelectorModal";
+import {
+  useQueueAnnouncement,
+  type QueueAnnouncementItem,
+} from "@/hooks/useQueueAnnouncement";
 
-const DEFAULT_POINT = process.env.NEXT_PUBLIC_DEFAULT_SERVICE_POINT_ID || "103";
-const POLL_INTERVAL_MS = 6_000;
+const FALLBACK_ENDPOINT_CONFIG: EndpointConfig = {
+  serverUrl: "",
+  servicePointId: "ALL",
+  servicePointName: "ทุกจุดบริการ (ทั้งหมด)",
+};
+
+interface RightQueueColumnProps {
+  currentQueue: QueueAnnouncementItem | null;
+  recentQueues: QueueAnnouncementItem[];
+  isAnnouncing: boolean;
+}
+
+const RightQueueColumn = memo(function RightQueueColumn({
+  currentQueue,
+  recentQueues,
+  isAnnouncing,
+}: RightQueueColumnProps) {
+  return (
+    <aside className="col-span-12 lg:col-span-5 flex flex-col gap-4 h-full min-h-0">
+      <div className="flex-[1.15] min-h-0">
+        <CurrentQueueCard queue={currentQueue} isAnnouncing={isAnnouncing} />
+      </div>
+
+      <div className="flex-1 min-h-0">
+        <RecentQueueList queues={recentQueues.slice(0, 4)} />
+      </div>
+    </aside>
+  );
+});
 
 export function QueueDashboard() {
-  const [now, setNow] = useState<Date | null>(null);
-  const [servicePointId, setServicePointId] = useState(DEFAULT_POINT);
-  const [points, setPoints] = useState<ServicePoint[]>([]);
-  const [queue, setQueue] = useState<CurrentQueueResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [lastSuccess, setLastSuccess] = useState<Date | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [soundOn, setSoundOn] = useState(true);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const pollRequestRef = useRef(0);
+  const [isEndpointModalOpen, setIsEndpointModalOpen] = useState(false);
 
-  // อัปเดตเวลาทุก 15 วินาที (หรือเมื่อเปลี่ยนนาที) ลดการ Re-render ทั้งหน้าจอทุกวินาทีบน Pi 4
-  useEffect(() => {
-    setNow(new Date());
-    const clock = window.setInterval(() => {
-      const current = new Date();
-      setNow((prev) =>
-        !prev || prev.getMinutes() !== current.getMinutes() ? current : prev,
-      );
-    }, 5_000);
-    return () => window.clearInterval(clock);
-  }, []);
+  const announcement = useQueueAnnouncement();
+  const endpointConfig =
+    announcement?.endpointConfig ?? FALLBACK_ENDPOINT_CONFIG;
+  const updateEndpointConfig = announcement?.updateEndpointConfig ?? (() => {});
+  const servicePoints = announcement?.servicePoints ?? [];
+  const fetchServicePoints =
+    announcement?.fetchServicePoints ?? (async () => {});
+  const currentQueue = announcement?.currentQueue ?? null;
+  const recentQueues = announcement?.recentQueues ?? [];
+  const isAnnouncing = announcement?.isAnnouncing ?? false;
+  const audioUnlocked = announcement?.audioUnlocked ?? false;
+  const unlockAudio = announcement?.unlockAudio ?? (() => {});
+  const testAnnouncementVoice =
+    announcement?.testAnnouncementVoice ?? (() => {});
+  const connectionStatus = announcement?.connectionStatus ?? "reconnecting";
+  const announcementText = announcement?.announcementText ?? "";
 
-  useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get(
-      "servicePointId",
-    );
-    if (id && /^\d{1,10}$/.test(id)) setServicePointId(id);
-
-    const onFullscreenChange = () =>
-      setFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener("fullscreenchange", onFullscreenChange);
-    return () =>
-      document.removeEventListener("fullscreenchange", onFullscreenChange);
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void fetch("/api/queue/service-points", {
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error("โหลดจุดบริการไม่สำเร็จ");
-        return res.json() as Promise<{ points: ServicePoint[] }>;
-      })
-      .then((result) => {
-        if (!controller.signal.aborted && Array.isArray(result.points)) {
-          setPoints(result.points);
-        }
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, []);
-
-  const loadQueue = useCallback(
-    async (signal?: AbortSignal) => {
-      const requestId = ++pollRequestRef.current;
-      try {
-        const response = await fetch(
-          `/api/queue/current?servicePointId=${encodeURIComponent(servicePointId)}`,
-          { cache: "no-store", signal },
-        );
-        if (!response.ok) throw new Error("ไม่สามารถเชื่อมต่อข้อมูลคิวได้");
-        const data = (await response.json()) as CurrentQueueResponse;
-        if (signal?.aborted || requestId !== pollRequestRef.current) return;
-        setQueue(data);
-        setError(null);
-        setLastSuccess(new Date());
-      } catch (caught) {
-        if (signal?.aborted || requestId !== pollRequestRef.current) return;
-        setError(
-          caught instanceof Error
-            ? caught.message
-            : "เกิดข้อผิดพลาดในการเชื่อมต่อ",
-        );
-      }
+  const handleSelectServicePoint = useCallback(
+    (spId: string, spName: string) => {
+      updateEndpointConfig({
+        ...endpointConfig,
+        servicePointId: spId,
+        servicePointName: spName,
+      });
     },
-    [servicePointId],
+    [endpointConfig, updateEndpointConfig],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadQueue(controller.signal);
-    const timer = window.setInterval(
-      () => void loadQueue(controller.signal),
-      POLL_INTERVAL_MS,
-    );
-    return () => {
-      controller.abort();
-      ++pollRequestRef.current;
-      window.clearInterval(timer);
-    };
-  }, [loadQueue]);
-
-  function changePoint(id: string) {
-    if (!/^\d{1,10}$/.test(id)) return;
-    if (id === servicePointId) {
-      setSettingsOpen(false);
-      return;
-    }
-
-    ++pollRequestRef.current;
-    setServicePointId(id);
-    setQueue(null);
-    setError(null);
-    setLastSuccess(null);
-    setSettingsOpen(false);
-
-    const url = new URL(window.location.href);
-    url.searchParams.delete("servicePointIds");
-    url.searchParams.set("servicePointId", id);
-    window.history.replaceState(window.history.state, "", url.toString());
-  }
-
-  async function manualRefresh() {
-    if (refreshing) return;
-    setRefreshing(true);
-    try {
-      await loadQueue();
-    } finally {
-      setRefreshing(false);
-    }
-  }
-
-  async function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await document.documentElement.requestFullscreen();
-    } catch {}
-  }
-
-  const activePointName =
-    queue?.servicePointName ||
-    points.find((point) => point.id === servicePointId)?.name ||
-    `จุดบริการ ${servicePointId}`;
-  const current = queue?.current;
-  const others = queue?.recent.slice(1) ?? [];
-  const healthy = Boolean(queue) && !error;
-
-  const { enableAudio, testAnnouncement, voiceError, audioReady } =
-    useQueueAnnouncement({ current, servicePointId, soundOn });
-
-  useEffect(() => {
-    if (soundOn && !audioReady) {
-      enableAudio();
-    }
-  }, [soundOn, audioReady, servicePointId, enableAudio]);
-
   return (
-    <div
-      className="screen-shell"
-      onPointerDownCapture={() => {
-        if (soundOn && !audioReady) enableAudio();
-      }}
-    >
+    <div className="h-dvh w-screen overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 text-slate-50 flex flex-col select-none">
       <QueueNavbar
-        activePointName={activePointName}
-        servicePointId={servicePointId}
-        points={points}
-        onChangePoint={changePoint}
-        healthy={healthy}
-        soundOn={soundOn}
-        audioReady={audioReady}
-        fullscreen={fullscreen}
-        refreshing={refreshing}
-        onRefresh={manualRefresh}
-        onToggleSound={() => {
-          if (!soundOn) {
-            enableAudio();
-            setSoundOn(true);
-          } else if (!audioReady) {
-            enableAudio();
-          } else {
-            setSoundOn(false);
-          }
-        }}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onToggleFullscreen={toggleFullscreen}
+        audioUnlocked={audioUnlocked}
+        onUnlockAudio={unlockAudio}
+        onTestVoice={testAnnouncementVoice}
+        isAnnouncing={isAnnouncing}
+        endpointConfig={endpointConfig}
+        servicePoints={servicePoints}
+        onSelectServicePoint={handleSelectServicePoint}
+        onOpenEndpointModal={() => setIsEndpointModalOpen(true)}
       />
 
-      {soundOn && !audioReady && (
-        <button
-          type="button"
-          onClick={enableAudio}
-          className="flex w-full cursor-pointer items-center justify-center gap-2.5 bg-amber-500 px-4 py-2 text-sm font-extrabold text-slate-950"
-        >
-          <Volume2 size={18} className="shrink-0" />
-          <span>
-            เบราว์เซอร์ปิดเสียงอัตโนมัติอยู่ — คลิกแถบนี้ 1
-            ครั้งเพื่อเปิดเสียงประกาศเรียกคิว
-          </span>
-        </button>
-      )}
-
-      {voiceError && audioReady && (
-        <div
-          role="alert"
-          className="bg-red-50 px-5 py-2 text-sm font-semibold text-red-700"
-        >
-          ระบบเสียง: {voiceError}
-        </div>
-      )}
-
-      {/* ตัด backdrop-blur และ blur-3xl ออกเพื่อลดภาระ GPU บน Raspberry Pi 4 */}
-      <main
-        className="
-          relative flex min-h-0 w-full min-w-0 flex-1
-          flex-col gap-3 overflow-x-hidden
-          bg-[#eef6fb]
-          p-3 sm:gap-3.5 sm:p-3.5
-          xl:grid xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]
-          xl:items-stretch
-          2xl:grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)]
-        "
-      >
-        <section
-          aria-label="สื่อประชาสัมพันธ์สุขภาพ"
-          className="flex min-h-[400px] min-w-0 flex-col gap-3 sm:min-h-[500px] xl:min-h-0 xl:h-full"
-        >
-          <div
-            className="
-              flex min-h-[54px] flex-wrap items-center justify-between gap-3
-              rounded-2xl border border-slate-200/80 bg-white px-3 py-2
-              shadow-xs sm:px-4
-            "
-          >
-            <div className="flex min-w-0 items-center gap-3">
-              <span
-                className="
-                  flex h-9 w-9 shrink-0 items-center justify-center
-                  rounded-xl bg-[#d7f5ef] text-[#087e91]
-                "
-              >
-                <MonitorPlay size={20} strokeWidth={2.1} />
-              </span>
-              <div className="min-w-0">
-                <h1 className="text-sm font-black leading-tight text-[#123653] sm:text-base">
-                  สาระสุขภาพและประชาสัมพันธ์
-                </h1>
-                <p className="mt-0.5 text-[10px] font-bold tracking-[.06em] text-slate-400">
-                  HEALTH INFORMATION &amp; ANNOUNCEMENT
-                </p>
-              </div>
-            </div>
-            <div
-              className="
-                hidden shrink-0 items-center gap-2 rounded-full border
-                border-teal-100 bg-teal-50 px-3 py-1
-                text-[11px] font-bold text-teal-700 sm:inline-flex
-              "
-            >
-              <span className="h-2 w-2 rounded-full bg-teal-500" />
-              บริการด้วยหัวใจ
-            </div>
-          </div>
-
-          <div
-            className="
-              flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden
-              rounded-[24px] bg-black shadow-md
-              [&>section]:min-h-[360px] [&>section]:w-full
-              [&>section]:flex-1 [&>section]:rounded-[24px]
-              xl:[&>section]:min-h-0
-            "
-          >
-            <WelcomeMedia servicePointId={servicePointId} />
-          </div>
-        </section>
-
-        <section
-          aria-label="ระบบแสดงคิวรับบริการ"
-          className="flex min-h-0 min-w-0 flex-col xl:h-full [&>section]:min-h-0 [&>section]:w-full [&>section]:flex-1"
-        >
-          <QueuePanel
-            servicePointId={servicePointId}
-            current={current ?? null}
-            others={others}
-            queue={queue}
-            error={error}
-            refreshing={refreshing}
-            lastSuccess={lastSuccess}
-            manualRefresh={manualRefresh}
-            queueTime={queueTime}
-            bangkokTime={bangkokTime}
+      <main className="flex-1 min-h-0 grid grid-cols-12 gap-4 p-4">
+        <section className="col-span-12 lg:col-span-7 h-full min-h-0 rounded-2xl overflow-hidden bg-black/60 border border-white/10 shadow-xl flex flex-col">
+          <WelcomeMedia
+            isAnnouncing={isAnnouncing}
+            serverUrl={endpointConfig.serverUrl}
           />
         </section>
+
+        <RightQueueColumn
+          currentQueue={currentQueue}
+          recentQueues={recentQueues}
+          isAnnouncing={isAnnouncing}
+        />
       </main>
 
-      <QueueFooter
-        now={now}
-        bangkokDate={bangkokDate}
-        bangkokTime={bangkokTime}
-        message="บริการดี เชื่อถือได้ ภาคภูมิใจในองค์กร ยินดีต้อนรับสู่โรงพยาบาลยางตลาด"
+      <QueueStatusFooter
+        status={connectionStatus}
+        announcementText={announcementText}
       />
 
-      {settingsOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setSettingsOpen(false);
-          }}
-        >
-          <section
-            className="w-full max-w-[470px] max-h-[92vh] overflow-y-auto rounded-[28px] bg-white p-6 shadow-2xl sm:p-8"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="settings-title"
-          >
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-3">
-                <span className="rounded-2xl bg-blue-100 p-3 text-blue-700">
-                  <Settings2 size={24} />
-                </span>
-                <div>
-                  <h2
-                    id="settings-title"
-                    className="text-xl font-extrabold text-slate-900"
-                  >
-                    ตั้งค่าหน้าจอคิว
-                  </h2>
-                  <p className="mt-1 text-sm text-slate-500">
-                    เลือกจุดบริการและทดสอบระบบเสียง
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label="ปิดการตั้งค่า"
-                className="rounded-xl p-2 text-slate-500 hover:bg-slate-100"
-                onClick={() => setSettingsOpen(false)}
-              >
-                <X size={22} />
-              </button>
-            </div>
+      {/* Pop-up แจ้งเตือนเรียกคิวขนาดใหญ่กลางหน้าจอ */}
+      <QueueCallModal queue={currentQueue} isAnnouncing={isAnnouncing} />
 
-            <label
-              htmlFor="service-point"
-              className="mt-8 block text-sm font-bold text-slate-700"
-            >
-              จุดบริการ (Service Point)
-            </label>
-            <div className="relative mt-2">
-              <select
-                id="service-point"
-                value={servicePointId}
-                onChange={(event) => changePoint(event.target.value)}
-                className="w-full appearance-none rounded-2xl border border-slate-200 bg-slate-50 px-4 py-4 pr-11 text-base font-bold text-slate-900 focus:border-blue-500"
-              >
-                {!points.some((item) => item.id === servicePointId) && (
-                  <option value={servicePointId}>
-                    จุดบริการ {servicePointId}
-                  </option>
-                )}
-                {points.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name} (ID {item.id})
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-slate-500"
-                size={20}
-              />
-            </div>
-
-            <div className="mt-5 grid grid-cols-2 gap-3">
-              <div className="rounded-2xl bg-slate-50 p-4">
-                <span className="block text-xs font-medium text-slate-500">
-                  สถานะข้อมูล
-                </span>
-                <span
-                  className={`mt-1 flex items-center gap-1.5 font-extrabold ${error ? "text-amber-700" : "text-teal-700"}`}
-                >
-                  {error ? <CircleAlert size={17} /> : <Check size={17} />}
-                  {error ? "ขาดการเชื่อมต่อ" : "พร้อมใช้งาน"}
-                </span>
-              </div>
-              <div className="rounded-2xl bg-slate-50 p-4">
-                <span className="block text-xs font-medium text-slate-500">
-                  รีเฟรชอัตโนมัติ
-                </span>
-                <span className="mt-1 block font-extrabold text-slate-800">
-                  ทุก 6 วินาที
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-5 rounded-2xl border border-sky-100 bg-sky-50/60 p-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  {soundOn ? (
-                    <Volume2
-                      size={20}
-                      className={
-                        audioReady ? "text-emerald-600" : "text-amber-600"
-                      }
-                    />
-                  ) : (
-                    <VolumeX size={20} className="text-slate-500" />
-                  )}
-                  <span className="text-sm font-extrabold text-slate-800">
-                    ระบบเสียงเรียกคิว
-                  </span>
-                </div>
-                <span
-                  className={`text-xs font-bold ${
-                    !soundOn
-                      ? "text-slate-500"
-                      : audioReady
-                        ? "text-emerald-700"
-                        : "text-amber-700"
-                  }`}
-                >
-                  {!soundOn
-                    ? "ปิดเสียง"
-                    : audioReady
-                      ? "พร้อมประกาศ"
-                      : "รอเปิดเสียง"}
-                </span>
-              </div>
-              <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                ระบบเปิดเรียกคิวอัตโนมัติเป็นค่าเริ่มต้น
-                หากยังไม่ได้ยินเสียงให้กดทดสอบด้านล่างหนึ่งครั้ง
-              </p>
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!soundOn) enableAudio();
-                    setSoundOn((value) => !value);
-                  }}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50"
-                >
-                  {soundOn ? <VolumeX size={18} /> : <Volume2 size={18} />}
-                  {soundOn ? "ปิดเสียงอัตโนมัติ" : "เปิดเสียงอัตโนมัติ"}
-                </button>
-                <button
-                  type="button"
-                  onClick={testAnnouncement}
-                  className="flex items-center justify-center gap-2 rounded-xl bg-[#0b5788] px-3 py-3 text-sm font-bold text-white transition hover:bg-[#083f66]"
-                >
-                  <Volume2 size={18} />
-                  ทดสอบเสียงประกาศ
-                </button>
-              </div>
-              {voiceError && (
-                <p
-                  role="alert"
-                  className="mt-3 text-xs font-semibold text-red-700"
-                >
-                  {voiceError}
-                </p>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(false)}
-              className="mt-6 flex w-full items-center justify-center rounded-2xl bg-[#0b5788] py-3.5 font-bold text-white transition hover:bg-[#083f66]"
-            >
-              เสร็จสิ้น <ArrowUpRight className="ml-1" size={18} />
-            </button>
-          </section>
-        </div>
-      )}
+      <EndpointSelectorModal
+        isOpen={isEndpointModalOpen}
+        onClose={() => setIsEndpointModalOpen(false)}
+        config={endpointConfig}
+        servicePoints={servicePoints}
+        onSave={updateEndpointConfig}
+        onRefreshServicePoints={fetchServicePoints}
+      />
     </div>
   );
 }
+
+export default QueueDashboard;

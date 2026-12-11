@@ -1,7 +1,48 @@
+Dependencies & Package Managers
+
 node_modules
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+Next.js Build Outputs
+
 .next
+out
+
+Git & Version Control
+
 .git
+.gitignore
+.gitattributes
+
+Environment & Secrets (ส่งผ่าน docker-compose / runtime แทน)
+
+.env
+.env.*
+!.env.example
+
+Storage & Runtime Cache (Mount เป็น Volume แทนเพื่อไม่ให้ Image ใหญ่)
+
 storage/media/*
-storage/queue-voice-cache/*
 !storage/media/.gitkeep
+storage/queue-voice-cache/*
 !storage/queue-voice-cache/.gitkeep
+
+Docker & CI/CD Files
+
+Dockerfile
+docker-compose.yml
+compose.yaml
+.dockerignore
+
+IDE, OS & Documentation
+
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+*.md
+*.txt
+scripts

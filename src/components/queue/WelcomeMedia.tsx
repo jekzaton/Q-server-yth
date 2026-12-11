@@ -1,410 +1,332 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useCallback, memo } from "react";
 import {
-  ArrowLeft,
-  ArrowRight,
-  Expand,
+  Tv,
   HeartPulse,
-  MonitorPlay,
-  Pause,
-  Play,
   Volume2,
   VolumeX,
+  ChevronLeft,
+  ChevronRight,
+  Play,
+  Pause,
 } from "lucide-react";
-import type { MediaSlide } from "@/lib/media/model";
 
-type Props = {
-  // Pass the actual dashboard service point ID, e.g. 103.
-  servicePointId?: string | number;
-};
-
-const REFRESH_MS = 5_000;
-const CHANNEL_NAME = "yth-media-updated";
-
-function fingerprint(items: MediaSlide[]): string {
-  return JSON.stringify(items);
+interface MediaItem {
+  id: string;
+  src: string;
+  type: "video" | "image";
+  title?: string;
+  durationSec?: number;
 }
 
-export default function WelcomeMedia({ servicePointId }: Props) {
-  const [items, setItems] = useState<MediaSlide[]>([]);
-  const [active, setActive] = useState(0);
-  const [failedIds, setFailedIds] = useState<string[]>([]);
-  const [paused, setPaused] = useState(false);
-  const [muted, setMuted] = useState(true);
-  const [loading, setLoading] = useState(true);
-  const playerRef = useRef<HTMLElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const activeIdRef = useRef<string | null>(null);
-  const signatureRef = useRef<string | null>(null);
+const MEDIA_MUTE_STORAGE_KEY = "q_server_media_muted_v1";
+const DEFAULT_IMAGE_SLIDE_MS = 10_000;
 
-  // const currentPoint = servicePointId == null ? "" : String(servicePointId);
-  const currentPoint = String(servicePointId);
-  const slide = items[active];
+const WelcomeMedia = memo(function WelcomeMedia({
+  isAnnouncing,
+  serverUrl = "",
+}: {
+  isAnnouncing: boolean;
+  serverUrl?: string;
+}) {
+  const [items, setItems] = useState<MediaItem[]>([]);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  // ปิดเสียงสื่อเป็นค่าเริ่มต้น (true = ปิดเสียง)
+  const [isMuted, setIsMuted] = useState(true);
+  // เปิดการเลื่อนอัตโนมัติเป็นค่าเริ่มต้น
+  const [isAutoPlay, setIsAutoPlay] = useState(true);
 
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  // โหลดค่าสถานะปิด/เปิดเสียงที่ผู้ใช้เลือกไว้ล่าสุด (ค่าเริ่มต้นยังคงปิดเสียง)
   useEffect(() => {
-    activeIdRef.current = slide?.id ?? null;
-  }, [slide?.id]);
-
-  const itemsSnapshotRef = useRef<MediaSlide[]>([]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-
-    let stopped = false;
-    let busy = false;
-    let reloadRequested = false;
-
-    signatureRef.current = null;
-    itemsSnapshotRef.current = [];
-    activeIdRef.current = null;
-
-    setItems([]);
-    setActive(0);
-    setFailedIds([]);
-    setLoading(true);
-
-    async function loadMedia() {
-      if (stopped || controller.signal.aborted) return;
-
-      // หากมีการแจ้งเปลี่ยนสื่อระหว่างโหลด
-      // ให้โหลดใหม่อีกครั้งหลังคำขอปัจจุบันจบ
-      if (busy) {
-        reloadRequested = true;
-        return;
-      }
-
-      busy = true;
-
-      try {
-        const params = new URLSearchParams({
-          servicePointId: currentPoint,
-        });
-
-        const response = await fetch(`/api/media/items?${params.toString()}`, {
-          cache: "no-store",
-          signal: controller.signal,
-        });
-
-        if (!response.ok) {
-          throw new Error(`โหลดสื่อไม่สำเร็จ (${response.status})`);
-        }
-
-        const data = (await response.json()) as {
-          items?: MediaSlide[];
-        };
-
-        if (stopped || controller.signal.aborted) return;
-
-        if (!Array.isArray(data.items)) {
-          throw new Error("ข้อมูลสื่อไม่ถูกต้อง");
-        }
-
-        // กรองข้อมูลอีกชั้นหนึ่ง
-        const scoped = data.items.filter((item) => {
-          if (!item.enabled) return false;
-
-          const targets = item.servicePointIds;
-
-          return (
-            Array.isArray(targets) &&
-            (targets.length === 0 || targets.map(String).includes(currentPoint))
-          );
-        });
-
-        const signature = fingerprint(scoped);
-
-        if (signature !== signatureRef.current) {
-          const previousItems = itemsSnapshotRef.current;
-
-          const currentId = activeIdRef.current;
-
-          const index = currentId
-            ? scoped.findIndex((item) => item.id === currentId)
-            : -1;
-
-          signatureRef.current = signature;
-          itemsSnapshotRef.current = scoped;
-
-          // เปลี่ยน State เมื่อรายการสื่อเปลี่ยนจริง
-          setItems(scoped);
-          setActive(index >= 0 ? index : 0);
-
-          setFailedIds((previous) =>
-            previous.filter((id) => {
-              const oldItem = previousItems.find((item) => item.id === id);
-
-              const newItem = scoped.find((item) => item.id === id);
-
-              return !!oldItem && !!newItem && oldItem.src === newItem.src;
-            }),
-          );
-
-          console.info("[WELCOME MEDIA] Updated", {
-            servicePointId: currentPoint,
-            count: scoped.length,
-          });
-        }
-
-        setLoading(false);
-      } catch (error) {
-        if (!stopped && !controller.signal.aborted) {
-          console.warn("[WELCOME MEDIA]", error);
-          setLoading(false);
-        }
-      } finally {
-        busy = false;
-
-        if (reloadRequested && !stopped && !controller.signal.aborted) {
-          reloadRequested = false;
-          void loadMedia();
-        }
-      }
-    }
-
-    // โหลดทันทีเมื่อเปิดหน้า
-    void loadMedia();
-
-    // ตรวจรายการใหม่ทุก 5 วินาที
-    const timer = window.setInterval(() => {
-      void loadMedia();
-    }, REFRESH_MS);
-
-    const onRefresh = () => {
-      void loadMedia();
-    };
-
-    const onVisible = () => {
-      if (!document.hidden) {
-        void loadMedia();
-      }
-    };
-
-    window.addEventListener("focus", onRefresh);
-
-    // รับ Event จาก Admin บนหน้าเดียวกัน
-    window.addEventListener(CHANNEL_NAME, onRefresh);
-
-    document.addEventListener("visibilitychange", onVisible);
-
-    // รับ Event จาก Admin อีกแท็บใน Origin เดียวกัน
-    const channel =
-      typeof BroadcastChannel !== "undefined"
-        ? new BroadcastChannel(CHANNEL_NAME)
-        : null;
-
-    if (channel) {
-      channel.onmessage = onRefresh;
-    }
-
-    return () => {
-      stopped = true;
-      controller.abort();
-
-      window.clearInterval(timer);
-      window.removeEventListener("focus", onRefresh);
-      window.removeEventListener(CHANNEL_NAME, onRefresh);
-
-      document.removeEventListener("visibilitychange", onVisible);
-
-      channel?.close();
-    };
-  }, [currentPoint]);
-
-  const move = useCallback(
-    (direction: number) => {
-      if (!items.length) return;
-      setActive((current) => {
-        for (let i = 1; i <= items.length; i++) {
-          const index =
-            (current + ((direction * i) % items.length) + items.length) %
-            items.length;
-          if (!failedIds.includes(items[index].id)) return index;
-        }
-        return current;
-      });
-    },
-    [items, failedIds],
-  );
-
-  const next = useCallback(() => move(1), [move]);
-
-  useEffect(() => {
-    if (paused || !slide || slide.type === "video" || items.length < 2) return;
-    const timer = window.setTimeout(next, slide.durationMs || 12000);
-    return () => window.clearTimeout(timer);
-  }, [slide, paused, next, items.length]);
-
-  useEffect(() => {
-    if (slide?.type !== "video" || !videoRef.current) return;
-    if (paused) videoRef.current.pause();
-    else
-      void videoRef.current.play().catch(() => {
-        // Muted autoplay is normally supported; unmuted playback may be blocked.
-      });
-  }, [slide?.id, slide?.src, slide?.type, paused, muted]);
-
-  function skipBroken() {
-    if (!slide) return;
-    setFailedIds((old) => (old.includes(slide.id) ? old : [...old, slide.id]));
-    next();
-  }
-
-  async function fullscreen() {
-    if (!playerRef.current) return;
     try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await playerRef.current.requestFullscreen();
-    } catch (error) {
-      console.warn("[WELCOME MEDIA] fullscreen", error);
+      const savedMute = localStorage.getItem(MEDIA_MUTE_STORAGE_KEY);
+      if (savedMute !== null) {
+        setIsMuted(savedMute === "true");
+      }
+    } catch {
+      // ignore
     }
-  }
+  }, []);
 
-  const playable = items.some((item) => !failedIds.includes(item.id));
+  const toggleMute = useCallback(() => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(MEDIA_MUTE_STORAGE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  // โหลดรายการสื่อจาก API
+  useEffect(() => {
+    const cleanBase = serverUrl.replace(/\/+$/, "");
+
+    fetch(`${cleanBase}/api/media/items`, { cache: "no-store" })
+      .then((res) => res.json())
+      .then((payload) => {
+        const rawList = Array.isArray(payload)
+          ? payload
+          : Array.isArray(payload?.items)
+            ? payload.items
+            : Array.isArray(payload?.data)
+              ? payload.data
+              : Array.isArray(payload?.media)
+                ? payload.media
+                : [];
+
+        const normalized: MediaItem[] = rawList
+          .map((item: Record<string, unknown>, idx: number) => {
+            const filename = String(
+              item.filename ?? item.fileName ?? item.name ?? "",
+            ).trim();
+            const directUrl = String(item.url ?? item.src ?? "").trim();
+            const mime = String(item.mimeType ?? item.type ?? "").toLowerCase();
+
+            const src = directUrl
+              ? directUrl.startsWith("http")
+                ? directUrl
+                : `${cleanBase}${directUrl.startsWith("/") ? "" : "/"}${directUrl}`
+              : filename
+                ? `${cleanBase}/api/media/${encodeURIComponent(filename)}`
+                : "";
+
+            const isVideo =
+              mime.includes("video") ||
+              /\.(mp4|webm|ogg|mov)$/i.test(filename || directUrl);
+
+            const durationRaw = Number(item.duration ?? item.durationSec ?? 0);
+
+            return {
+              id: String(item.id ?? idx),
+              src,
+              type: isVideo ? ("video" as const) : ("image" as const),
+              title: item.title ? String(item.title) : undefined,
+              durationSec: durationRaw > 0 ? durationRaw : undefined,
+            };
+          })
+          .filter((m: MediaItem) => m.src.length > 0);
+
+        setItems(normalized);
+        setCurrentIndex(0);
+      })
+      .catch(() => setItems([]));
+  }, [serverUrl]);
+
+  const currentItem = items[currentIndex];
+
+  const handleNext = useCallback(() => {
+    if (items.length === 0) return;
+    if (items.length === 1) {
+      if (videoRef.current) {
+        videoRef.current.currentTime = 0;
+        videoRef.current.play().catch(() => {});
+      }
+      return;
+    }
+    setCurrentIndex((prev) => (prev + 1) % items.length);
+  }, [items.length]);
+
+  const handlePrev = useCallback(() => {
+    if (items.length === 0) return;
+    if (items.length === 1) {
+      if (videoRef.current) {
+        videoRef.current.currentTime = 0;
+        videoRef.current.play().catch(() => {});
+      }
+      return;
+    }
+    setCurrentIndex((prev) => (prev - 1 + items.length) % items.length);
+  }, [items.length]);
+
+  // ควบคุมการปิด/เปิดเสียง และลดเสียงอัตโนมัติ (Audio Ducking) เมื่อเรียกคิว
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = isMuted;
+    video.volume = isMuted ? 0 : isAnnouncing ? 0.08 : 0.65;
+  }, [isMuted, isAnnouncing, currentItem?.src]);
+
+  // ตั้งเวลาเลื่อนอัตโนมัติสำหรับสื่อที่เป็นรูปภาพ (เมื่อเปิด AutoPlay)
+  useEffect(() => {
+    if (!currentItem || currentItem.type !== "image" || !isAutoPlay) return;
+    if (items.length <= 1) return;
+
+    const delayMs =
+      (currentItem.durationSec ?? 10) * 1000 || DEFAULT_IMAGE_SLIDE_MS;
+    const timer = setTimeout(handleNext, delayMs);
+    return () => clearTimeout(timer);
+  }, [currentItem, isAutoPlay, items.length, handleNext]);
+
+  // กรณีไม่มีสื่อแสดงหน้าจอต้อนรับ
+  if (!currentItem) {
+    return (
+      <div className="w-full h-full bg-gradient-to-br from-slate-900 via-slate-950 to-teal-950/80 flex flex-col items-center justify-center p-8 text-center">
+        <div className="w-20 h-20 rounded-3xl bg-teal-500/15 border border-teal-400/25 flex items-center justify-center mb-5 shadow-lg shadow-teal-950/50">
+          <HeartPulse className="w-10 h-10 text-teal-300" />
+        </div>
+        <h2 className="text-2xl lg:text-3xl font-bold text-white tracking-tight">
+          ยินดีต้อนรับสู่บริการผู้ป่วยนอก
+        </h2>
+        <p className="mt-2 max-w-md text-sm lg:text-base text-slate-400 leading-relaxed">
+          กรุณานั่งรอในบริเวณที่จัดเตรียมไว้
+          เจ้าหน้าที่จะเรียกหมายเลขคิวของท่านตามลำดับ
+        </p>
+        <div className="mt-6 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/5 border border-white/10 text-xs text-slate-400">
+          <Tv className="w-3.5 h-3.5 text-teal-400" />
+          <span>สามารถอัปโหลดวิดีโอประชาสัมพันธ์ได้ที่เมนู /admin/media</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <section
-      ref={playerRef}
-      className="relative isolate flex min-h-[460px] w-full flex-1 flex-col overflow-hidden rounded-[28px] bg-gradient-to-br from-[#062e52] via-[#086588] to-[#008f88] text-white shadow-xl"
-      aria-label="สื่อประชาสัมพันธ์โรงพยาบาล"
-    >
-      <div className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_80%_20%,rgba(94,234,212,.2),transparent_40%)]" />
-      {slide?.type === "image" && slide.src && playable && (
-        <img
-          key={`${slide.id}:${slide.src}`}
-          src={slide.src}
-          alt={slide.title.join(" ")}
-          onError={skipBroken}
-          className={`absolute inset-0 -z-10 h-full w-full ${slide.fit === "cover" ? "object-cover" : "object-contain"}`}
-        />
-      )}
-      {slide?.type === "video" && slide.src && playable && (
+    <div className="group relative w-full h-full bg-black flex items-center justify-center overflow-hidden">
+      {/* พื้นที่แสดงวิดีโอหรือรูปภาพ */}
+      {currentItem.type === "video" ? (
         <video
-          key={`${slide.id}:${slide.src}`}
           ref={videoRef}
-          src={slide.src}
+          key={currentItem.src}
+          src={currentItem.src}
           autoPlay
-          muted={muted}
+          muted={isMuted}
+          loop={!isAutoPlay || items.length <= 1}
           playsInline
           preload="auto"
-          onEnded={next}
-          onError={skipBroken}
-          className={`absolute inset-0 -z-10 h-full w-full bg-black ${slide.fit === "cover" ? "object-cover" : "object-contain"}`}
+          onEnded={() => {
+            if (isAutoPlay) handleNext();
+          }}
+          onError={handleNext}
+          style={{ transform: "translateZ(0)", willChange: "transform" }}
+          className="w-full h-full object-contain"
+        />
+      ) : (
+        <img
+          src={currentItem.src}
+          alt={currentItem.title || "สื่อประชาสัมพันธ์"}
+          className="w-full h-full object-contain"
         />
       )}
-      {slide?.type !== "video" && (
-        <div className="absolute inset-0 -z-10 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-slate-900/20" />
-      )}
-      <div className="flex items-center justify-between gap-3 p-5 sm:p-7">
-        <div className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/30 px-4 py-2 text-xs font-extrabold backdrop-blur-xl sm:text-sm">
-          <span className="h-2 w-2 animate-pulse rounded-full bg-teal-300" />
-          <MonitorPlay size={17} /> สื่อประชาสัมพันธ์
+
+      {/* แถบควบคุมสื่อด้านล่าง (ลอยตัว น้ำหนักเบา ไม่กิน GPU) */}
+      <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center justify-between gap-3">
+        {/* ซ้าย: ปุ่มเปิด/ปิดเสียงสื่อ + สถานะ */}
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={toggleMute}
+            title={isMuted ? "คลิกเพื่อเปิดเสียงสื่อ" : "คลิกเพื่อปิดเสียงสื่อ"}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+              isMuted
+                ? "bg-slate-900/90 border-white/15 text-slate-300 hover:text-white hover:border-white/30"
+                : "bg-teal-500/25 border-teal-400/50 text-teal-200"
+            }`}
+          >
+            {isMuted ? (
+              <>
+                <VolumeX className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <span>ปิดเสียงสื่อ</span>
+              </>
+            ) : (
+              <>
+                <Volume2 className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                <span>เปิดเสียงสื่อ</span>
+              </>
+            )}
+          </button>
+
+          {currentItem.title && (
+            <span className="hidden sm:inline-block text-xs text-slate-300/90 truncate max-w-[220px]">
+              {currentItem.title}
+            </span>
+          )}
         </div>
-        <span className="rounded-full bg-black/30 px-3 py-2 text-xs font-bold backdrop-blur-xl">
-          {items.length ? `${active + 1} / ${items.length}` : "0 / 0"}
-        </span>
-      </div>
-      {slide && slide.type !== "video" && playable && (
-        <div key={slide.id} className="mt-auto px-6 pb-7 sm:px-10 sm:pb-10">
-          <div className="mb-3 text-sm font-extrabold tracking-widest text-teal-200">
-            {slide.eyebrow}
+
+        {/* กลาง: จุดบอกลำดับสื่อ (คลิกเลือกสไลด์ได้โดยตรง) */}
+        {items.length > 1 && (
+          <div className="flex items-center gap-1.5">
+            {items.map((item, idx) => {
+              const active = idx === currentIndex;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setCurrentIndex(idx)}
+                  aria-label={`เล่นสื่อรายการที่ ${idx + 1}`}
+                  className={`h-2 rounded-full transition-all ${
+                    active
+                      ? "w-6 bg-teal-400"
+                      : "w-2 bg-white/35 hover:bg-white/65"
+                  }`}
+                />
+              );
+            })}
           </div>
-          <h2 className="text-[clamp(2rem,3.4vw,4.2rem)] font-black leading-tight drop-shadow-lg">
-            {slide.title[0]}
-            <span className="block text-teal-200">{slide.title[1]}</span>
-          </h2>
-          <p className="mt-4 max-w-2xl text-[clamp(1rem,1.35vw,1.3rem)] font-medium leading-relaxed drop-shadow-lg">
-            {slide.detail}
-          </p>
-          {slide.notes.length > 0 && (
-            <div className="mt-5 flex flex-wrap gap-2">
-              {slide.notes.map((note, index) => (
-                <span
-                  key={index}
-                  className="rounded-xl border border-white/20 bg-slate-900/40 px-3 py-2 text-sm font-bold backdrop-blur"
-                >
-                  {note}
-                </span>
-              ))}
+        )}
+
+        {/* ขวา: ปุ่มเลื่อนเอง (ก่อนหน้า / ถัดไป) และปุ่มเลื่อนอัตโนมัติ */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsAutoPlay((prev) => !prev)}
+            title={
+              isAutoPlay
+                ? "กำลังเลื่อนสื่ออัตโนมัติ (คลิกเพื่อหยุดเลื่อนอัตโนมัติ)"
+                : "หยุดเลื่อนอัตโนมัติ (คลิกเพื่อเลื่อนอัตโนมัติ)"
+            }
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
+              isAutoPlay
+                ? "bg-white/10 border-white/15 text-teal-200 hover:bg-white/20"
+                : "bg-amber-500/20 border-amber-400/40 text-amber-200"
+            }`}
+          >
+            {isAutoPlay ? (
+              <>
+                <Play className="w-3 h-3 fill-current" />
+                <span className="hidden md:inline">อัตโนมัติ</span>
+              </>
+            ) : (
+              <>
+                <Pause className="w-3 h-3" />
+                <span className="hidden md:inline">เลื่อนเอง</span>
+              </>
+            )}
+          </button>
+
+          {items.length > 1 && (
+            <div className="inline-flex items-center rounded-xl bg-slate-900/90 border border-white/15 overflow-hidden">
+              <button
+                type="button"
+                onClick={handlePrev}
+                aria-label="สื่อก่อนหน้า"
+                title="สื่อก่อนหน้า"
+                className="p-1.5 text-slate-200 hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="px-1.5 text-[11px] font-mono text-slate-400 tabular-nums">
+                {currentIndex + 1}/{items.length}
+              </span>
+              <button
+                type="button"
+                onClick={handleNext}
+                aria-label="สื่อถัดไป"
+                title="สื่อถัดไป"
+                className="p-1.5 text-slate-200 hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
             </div>
           )}
         </div>
-      )}
-      {(!slide || !playable) && (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 text-center">
-          <HeartPulse size={52} className="text-teal-200" />
-          <h2 className="text-xl font-black">โรงพยาบาลยางตลาด</h2>
-          <p className="text-sky-100">
-            {loading
-              ? "กำลังโหลดสื่อประชาสัมพันธ์..."
-              : !playable && items.length
-                ? "ไม่สามารถโหลดไฟล์สื่อได้"
-                : "ยังไม่มีสื่อที่เปิดแสดง"}
-          </p>
-        </div>
-      )}
-      {slide?.type === "video" && <div className="flex-1" />}
-      <div className="mt-auto border-t border-white/15 bg-[#051e32]/90 p-4 backdrop-blur-lg sm:px-7">
-        <div className="flex items-center justify-between gap-3">
-          <span className="min-w-0 truncate text-sm font-bold">
-            {slide?.category ?? "ประชาสัมพันธ์"}
-          </span>
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              aria-label="สื่อก่อนหน้า"
-              title="สื่อก่อนหน้า"
-              onClick={() => move(-1)}
-              className="yth-player-button"
-            >
-              <ArrowLeft size={20} />
-            </button>
-            <button
-              type="button"
-              aria-label={paused ? "เล่นต่อ" : "หยุดชั่วคราว"}
-              onClick={() => setPaused((value) => !value)}
-              className="yth-player-button"
-            >
-              {paused ? <Play size={20} /> : <Pause size={20} />}
-            </button>
-            <button
-              type="button"
-              aria-label="สื่อถัดไป"
-              onClick={next}
-              className="yth-player-button"
-            >
-              <ArrowRight size={20} />
-            </button>
-            <button
-              type="button"
-              aria-label={muted ? "เปิดเสียงวิดีโอ" : "ปิดเสียงวิดีโอ"}
-              onClick={() => setMuted((value) => !value)}
-              className="yth-player-button"
-            >
-              {muted ? <VolumeX size={20} /> : <Volume2 size={20} />}
-            </button>
-            <button
-              type="button"
-              aria-label="เต็มหน้าจอสื่อ"
-              onClick={() => void fullscreen()}
-              className="yth-player-button"
-            >
-              <Expand size={19} />
-            </button>
-          </div>
-        </div>
-        <div className="mt-4 flex gap-1.5">
-          {items.map((item, index) => (
-            <button
-              key={item.id}
-              type="button"
-              aria-label={`สื่อที่ ${index + 1}`}
-              onClick={() => setActive(index)}
-              className={`h-1.5 flex-1 rounded-full ${index === active ? "bg-teal-300" : "bg-white/20"}`}
-            />
-          ))}
-        </div>
       </div>
-    </section>
+    </div>
   );
-}
+});
+
+export default WelcomeMedia;

@@ -1,55 +1,44 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1
 
-FROM node:22-alpine AS base
+FROM node:20-alpine AS deps
 WORKDIR /app
-ENV NEXT_TELEMETRY_DISABLED=1
+COPY package.json package-lock.json* ./
+RUN npm ci
 
-# ==========================================
-# Stage 1: ติดตั้ง Dependencies พร้อม Cache
-# ==========================================
-FROM base AS deps
-COPY package.json package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci --prefer-offline --no-audit --no-fund
-
-# ==========================================
-# Stage 2: Build แอปพลิเคชัน Next.js
-# ==========================================
-FROM base AS builder
+FROM node:20-alpine AS builder
+WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-ARG NEXT_PUBLIC_DEFAULT_SERVICE_POINT_ID=1
-ENV NEXT_PUBLIC_DEFAULT_SERVICE_POINT_ID=$NEXT_PUBLIC_DEFAULT_SERVICE_POINT_ID
-# จำกัด RAM ตอน Build ไม่ให้ Raspberry Pi 4 ค้าง
-ENV NODE_OPTIONS="--max-old-space-size=1024"
-
-RUN --mount=type=cache,target=/app/.next/cache \
-    npm run build
-
-# ==========================================
-# Stage 3: Production Runner (เบาและเร็วที่สุด)
-# ==========================================
-FROM base AS runner
+ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
-ENV HOSTNAME=0.0.0.0
+RUN npm run build
+
+FROM node:20-alpine AS runner
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3000
-# ปรับแต่งประสิทธิภาพ Node.js บน ARM64 / Raspberry Pi 4
-ENV NODE_OPTIONS="--max-old-space-size=512"
-ENV UV_THREADPOOL_SIZE=4
+ENV HOSTNAME="0.0.0.0"
 
-# เตรียมโฟลเดอร์เก็บสื่อและแคชเสียงล่วงหน้า
-RUN mkdir -p /app/storage/media /app/storage/queue-voice-cache \
-    && chown -R node:node /app
+# ติดตั้ง espeak-ng (สร้างเสียงไทย Offline), curl (Healthcheck) และ su-exec (จัดการสิทธิ์ Volume อัตโนมัติ)
+RUN apk add --no-cache espeak-ng curl su-exec && \
+    addgroup --system --gid 1001 nodejs && \
+    adduser --system --uid 1001 nextjs
 
-COPY --from=builder --chown=node:node /app/public ./public
-COPY --from=builder --chown=node:node /app/.next/standalone ./
-COPY --from=builder --chown=node:node /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
+COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
-USER node
+# เตรียมโฟลเดอร์ storage เริ่มต้น
+RUN mkdir -p /app/storage/media /app/storage/queue-voice-cache && \
+    chown -R nextjs:nodejs /app/storage
+
 EXPOSE 3000
 
-HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:3000/api/queue/service-points >/dev/null 2>&1 || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:3000/api/queue/current || exit 1
 
-CMD ["node", "server.js"]
+# ปรับสิทธิ์โฟลเดอร์ /app/storage อัตโนมัติเมื่อ Mount Volume แล้วสลับไปรันด้วยสิทธิ์ user nextjs ทันที
+CMD ["sh", "-c", "mkdir -p /app/storage/media /app/storage/queue-voice-cache && chown -R nextjs:nodejs /app/storage && exec su-exec nextjs:nodejs node server.js"]
